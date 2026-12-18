@@ -1,5 +1,7 @@
 # 学习小助手（stock-monitor）
 
+[![Build Windows EXE](https://github.com/MRXX007/stock-monitor/actions/workflows/build.yml/badge.svg)](https://github.com/MRXX007/stock-monitor/actions/workflows/build.yml)
+
 一个基于 PySide6 的轻量级 A 股盯盘桌面工具：多数据源热备、自选股分组、分时/日 K、热力图、任务栏滚动条、悬浮模式、全局快捷键，以及带反馈闭环的量化买卖点提醒。
 
 > 本项目仅用于技术学习与研究，不构成投资建议。详见文末免责声明。
@@ -11,6 +13,22 @@
 - **数据层**：东方财富 / 腾讯 / 同花顺 / 新浪多源热备与测速切换；分时均价使用官方累计均价，异常时按成交额/量重建 VWAP。
 - **智能算法 v2**：趋势（EMA12/26/60 + ADX 代理）、位置（日内高低区间）、波动率（ATR）、12 因子共振、最小确认因子数、动态止盈止损、反馈闭环（IC/IR + 近期胜率）自动优化权重与阈值。
 - **交互**：长按拖动排序、分组独立增删、同股多组、右键录入/移除任务栏滚动股票、非模态设置/统计窗口、全局透明度。
+
+## 界面预览
+
+| 主窗口（自选 / 分时 / 热力图） | 设置 |
+|---|---|
+| ![主窗口](docs/screenshots/01_main.png) | ![设置](docs/screenshots/02_settings.png) |
+
+| 算法提醒与优化统计 | 悬浮模式面板 |
+|---|---|
+| ![算法统计](docs/screenshots/03_signal_stats.png) | ![悬浮面板](docs/screenshots/04_float_panel.png) |
+
+任务栏滚动模式（嵌入 Windows 任务栏）：
+
+![任务栏滚动](docs/screenshots/05_taskbar_ticker.png)
+
+> 截图为界面演示，行情数据来自公开接口，不构成投资建议。
 
 ## 快速开始
 
@@ -31,6 +49,14 @@ python -m PyInstaller build.spec --clean --noconfirm
 ```
 
 产物为 `dist/学习小助手.exe` + `dist/_internal/`，两者必须保持同目录；打包脚本不会提交到仓库。
+
+### 在线构建（GitHub Actions）
+
+仓库已配置 `.github/workflows/build.yml`：
+
+- 在 Actions 页面手动触发 **Build Windows EXE**，会在 Windows 运行器上安装依赖、执行 PyInstaller，并把 `stock-monitor-win64.zip` 作为 Artifact 提供下载。
+- 推送 `v*` 标签（如 `v1.0.0`）时，除 Artifact 外还会把压缩包自动附加到对应 GitHub Release。
+- 在线构建无需本地安装 PyInstaller；EXE 未签名，首次运行可能触发 Windows Defender 提示。
 
 ## 目录结构
 
