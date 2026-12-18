@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# 构建产物（源码开源，不提交二进制与运行时依赖）
+build/
+dist/
+*.spec.bak
+*.exe
+
+# 本地运行数据（含个人自选股/预警/反馈，不应提交）
+config.json
+feedback.json
+*.log
+*.tmp
+
+# 临时验证脚本与截图
+_probe_*.py
+_v_*.py
+_shot*.py
+_*.png
+_*.jpg
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.workbuddy/
+.DS_Store
+Thumbs.db

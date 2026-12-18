@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN" data-scheme="classic">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>学习小助手 · 盯盘面板 UI 设计稿（Libra Design）</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  /* 本文件只引用 tokens.css 的变量，不出现任何一次性色值 */
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: var(--space-6);
+    background: var(--background); color: var(--foreground);
+    font-family: var(--font-sans); font-size: 13px;
+  }
+  h1 { margin: 0 0 var(--space-4); font-size: 18px; }
+  h2 { margin: var(--space-6) 0 var(--space-2); font-size: 14px; color: var(--muted-foreground); }
+  .shell {
+    max-width: 980px; background: var(--background);
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    position: relative; overflow: hidden;
+  }
+  .titlebar {
+    height: var(--title-h); display: flex; align-items: center; gap: var(--space-2);
+    padding: 0 var(--space-3); background: var(--card);
+    border-bottom: 1px solid var(--border);
+  }
+  .titlebar .brand { font-weight: 700; }
+  .titlebar .tag { color: var(--muted-foreground); font-size: 10px; letter-spacing: 1px; }
+  .titlebar .spacer { flex: 1; }
+  .btn {
+    height: 24px; padding: 0 var(--space-2); cursor: pointer;
+    background: var(--card-raised); color: var(--foreground);
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-family: var(--font-sans); font-size: 12px;
+  }
+  .btn:hover { background: var(--card-hover); border-color: var(--border-strong); }
+  .btn:focus-visible { outline: none; border-color: var(--ring); }
+  .btn.primary { background: var(--primary); color: var(--background); border-color: var(--primary); }
+  .btn.ghost { background: transparent; color: var(--muted-foreground); }
+  .btn.icon { background: transparent; border-color: transparent; color: var(--muted-foreground); }
+  .index-strip { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--card); border-bottom: 1px solid var(--border); }
+  .index-cell {
+    height: 28px; display: flex; align-items: center; gap: var(--space-1);
+    padding: 0 var(--space-2); border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
+  }
+  .index-cell .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); font-size: 11px; }
+  .split { display: flex; padding: var(--space-2); gap: 0; }
+  .panel { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .watch { width: var(--watch-width); min-width: var(--watch-min-width); }
+  .watch-head, .detail-head {
+    height: 28px; display: flex; align-items: center; padding: 0 var(--space-3);
+    background: var(--popover); border-bottom: 1px solid var(--border);
+    color: var(--muted-foreground); font-size: 11px;
+  }
+  .watch-head .num, .row .num { text-align: right; }
+  .watch-head .col-name { flex: 1; }
+  .watch-head .col-price { width: 76px; }
+  .watch-head .col-pct { width: 68px; color: var(--primary); font-weight: 700; }
+  .watch-head .col-alert { width: 44px; text-align: center; }
+  .row {
+    height: var(--row-h); display: flex; align-items: center; gap: var(--space-2);
+    padding: 0 var(--space-3); border-bottom: 1px solid var(--border);
+  }
+  .row:hover { background: var(--card-hover); }
+  .thumb {
+    width: 32px; height: 32px; flex: none; display: grid; place-items: center;
+    border-radius: var(--radius-sm); border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--primary) 16%, var(--card));
+    font-size: 10px; font-weight: 700; color: var(--foreground);
+  }
+  .row .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+  .row .meta .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .meta .code { color: var(--muted-foreground); font-size: 11px; }
+  .row .price { width: 76px; text-align: right; color: var(--up); font-weight: 700; }
+  .row .pct { width: 68px; text-align: right; color: var(--up); }
+  .row .alert { width: 44px; text-align: center; color: var(--muted-foreground); font-size: 11px; }
+  .grip { width: var(--space-1); background: var(--border); cursor: ew-resize; align-self: stretch; }
+  .grip:hover { background: var(--primary); }
+  .detail { flex: 1; display: flex; flex-direction: column; }
+  .chart {
+    flex: 1; min-height: 220px; background: var(--chart-bg);
+    display: grid; place-items: center; color: var(--muted-foreground);
+  }
+  .side { width: 224px; padding: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2); }
+  .heat { flex: 1; display: grid; grid-template-columns: 1fr 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2px; }
+  .heat div { display: grid; place-items: center; font-size: 11px; border: 1px solid var(--background); }
+  .heat .u1 { background: color-mix(in srgb, var(--up) 55%, var(--card)); }
+  .heat .u2 { background: color-mix(in srgb, var(--up) 28%, var(--card)); }
+  .heat .d1 { background: color-mix(in srgb, var(--down) 50%, var(--card)); }
+  .heat .f0 { background: color-mix(in srgb, var(--flat) 20%, var(--card)); }
+  .ticker {
+    height: var(--news-h); display: flex; align-items: center; gap: var(--space-2);
+    padding: 0 var(--space-3); background: var(--card); border-top: 1px solid var(--border);
+    font-size: 11px; white-space: nowrap; overflow: hidden;
+  }
+  .ticker .heavy { color: var(--warn); }
+  .ticker .important { color: var(--primary); }
+  .statusbar {
+    height: 24px; display: flex; align-items: center; padding: 0 var(--space-3);
+    background: var(--background); border-top: 1px solid var(--border);
+    color: var(--muted-foreground); font-size: 11px;
+  }
+  .numeric { font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .resize { position: absolute; z-index: 50; }
+  .resize.t { top: 0; left: 0; right: 0; height: var(--edge); cursor: ns-resize; }
+  .resize.b { bottom: 0; left: 0; right: 0; height: var(--edge); cursor: ns-resize; }
+  .resize.l { top: 0; bottom: 0; left: 0; width: var(--edge); cursor: ew-resize; }
+  .resize.r { top: 0; bottom: 0; right: 0; width: var(--edge); cursor: ew-resize; }
+  .resize.tl { top: 0; left: 0; width: var(--edge); height: var(--edge); cursor: nwse-resize; }
+  .resize.tr { top: 0; right: 0; width: var(--edge); height: var(--edge); cursor: nesw-resize; }
+  .resize.bl { bottom: 0; left: 0; width: var(--edge); height: var(--edge); cursor: nesw-resize; }
+  .resize.br { bottom: 0; right: 0; width: var(--edge); height: var(--edge); cursor: nwse-resize; }
+  table.tokens { border-collapse: collapse; max-width: 980px; width: 100%; }
+  table.tokens td, table.tokens th {
+    border: 1px solid var(--border); padding: var(--space-2); text-align: left; font-size: 12px;
+  }
+  table.tokens th { background: var(--popover); color: var(--muted-foreground); }
+  .swatch { display: inline-block; width: 16px; height: 16px; vertical-align: middle; margin-right: var(--space-2); border: 1px solid var(--border); }
+</style>
+</head>
+<body>
+  <h1>学习小助手 · 盯盘面板（Libra Design）</h1>
+
+  <div class="shell">
+    <div class="titlebar">
+      <span class="brand">学习小助手</span>
+      <span class="tag">行情终端</span>
+      <span class="spacer"></span>
+      <button class="btn ghost">透明</button>
+      <button class="btn icon">▤</button>
+      <button class="btn icon">▦</button>
+      <button class="btn icon">⚙</button>
+      <button class="btn icon">—</button>
+      <button class="btn icon">✕</button>
+    </div>
+
+    <div class="index-strip">
+      <div class="index-cell"><span class="name">上证指数</span><span class="numeric" style="color:var(--up)">3 012.44</span><span class="numeric" style="color:var(--up)">+0.62%</span></div>
+      <div class="index-cell"><span class="name">深证成指</span><span class="numeric" style="color:var(--down)">9 876.10</span><span class="numeric" style="color:var(--down)">-0.18%</span></div>
+      <div class="index-cell"><span class="name">创业板指</span><span class="numeric" style="color:var(--flat)">1 934.02</span><span class="numeric" style="color:var(--flat)">0.00%</span></div>
+      <div class="index-cell"><span class="name">科创50</span><span class="numeric" style="color:var(--up)">1 020.31</span><span class="numeric" style="color:var(--up)">+1.05%</span></div>
+      <div class="index-cell"><span class="name">沪深300</span><span class="numeric" style="color:var(--up)">3 560.77</span><span class="numeric" style="color:var(--up)">+0.41%</span></div>
+      <div class="index-cell"><span class="name">中证500</span><span class="numeric" style="color:var(--down)">5 432.18</span><span class="numeric" style="color:var(--down)">-0.22%</span></div>
+    </div>
+
+    <div class="split">
+      <div class="panel watch">
+        <div class="watch-head">
+          <span class="col-name">名称 / 代码</span>
+          <span class="col-price num">现价</span>
+          <span class="col-pct num">涨跌幅 ▼</span>
+          <span class="col-alert">预警</span>
+        </div>
+        <div class="row">
+          <span class="thumb">白酒</span>
+          <span class="meta"><span class="name">贵州茅台</span><span class="code numeric">600519.SH</span></span>
+          <span class="price numeric">1 700.00</span>
+          <span class="pct numeric">+3.03%</span>
+          <span class="alert"></span>
+        </div>
+        <div class="row">
+          <span class="thumb">白酒</span>
+          <span class="meta"><span class="name">五粮液</span><span class="code numeric">000858.SZ</span></span>
+          <span class="price numeric" style="color:var(--down)">128.40</span>
+          <span class="pct numeric" style="color:var(--down)">-0.85%</span>
+          <span class="alert">A</span>
+        </div>
+        <div class="row">
+          <span class="thumb">电池</span>
+          <span class="meta"><span class="name">宁德时代</span><span class="code numeric">300750.SZ</span></span>
+          <span class="price numeric">--</span>
+          <span class="pct numeric">--</span>
+          <span class="alert"></span>
+        </div>
+      </div>
+
+      <div class="grip" title="向右拖动扩展自选面板"></div>
+
+      <div class="panel detail">
+        <div class="detail-head">
+          <span style="flex:1">贵州茅台 <span class="numeric" style="color:var(--muted-foreground)">600519.SH</span></span>
+          <span class="numeric" style="width:96px;text-align:right;font-size:15px;color:var(--up)">1 700.00</span>
+          <span class="numeric" style="width:72px;text-align:right;color:var(--up)">+3.03%</span>
+          <button class="btn ghost">分时</button>
+          <button class="btn ghost">日K</button>
+          <button class="btn icon">✕</button>
+        </div>
+        <div class="chart numeric">分时 · 09:30–15:00（已取消竞价时段展示）</div>
+      </div>
+
+      <div class="panel side">
+        <div class="watch-head" style="padding:0;border:none;height:24px;background:transparent">
+          <span class="col-name">板块热力图</span>
+          <button class="btn ghost">行业</button>
+          <button class="btn ghost">概念</button>
+        </div>
+        <div class="heat">
+          <div class="u1">酿酒 +3.2%</div><div class="u2">银行 +1.1%</div><div class="d1">煤炭 -2.4%</div>
+          <div class="u2">电池 +1.5%</div><div class="f0">电力 0.0%</div><div class="d1">地产 -3.1%</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="ticker">
+      <span class="heavy">【重磅】</span><span>市场重磅消息示例 · 滚动播放 3 轮后无新消息即停止</span>
+      <span class="important">【重要】</span><span>行业要闻示例</span>
+    </div>
+    <div class="statusbar"><span>10:31:05 | 腾讯 | 120ms</span></div>
+
+    <span class="resize t"></span><span class="resize b"></span><span class="resize l"></span><span class="resize r"></span>
+    <span class="resize tl"></span><span class="resize tr"></span><span class="resize bl"></span><span class="resize br"></span>
+  </div>
+
+  <h2>令牌说明（唯一来源：design/tokens.css）</h2>
+  <table class="tokens">
+    <tr><th>令牌</th><th>用途</th><th>值 / 规则</th></tr>
+    <tr><td>--up / --down / --flat</td><td>涨 / 跌 / 平（A 股红涨绿跌）</td><td class="numeric">var(--up) / var(--down) / var(--flat)</td></tr>
+    <tr><td>--up-light / --down-bg</td><td>涨势高亮 / 跌势浅底</td><td class="numeric">var(--up-light) / var(--down-bg)</td></tr>
+    <tr><td>--background / --card / --popover</td><td>窗口底 / 面板 / 表头与浮层</td><td class="numeric">var(--background) / var(--card) / var(--popover)</td></tr>
+    <tr><td>--border / --input</td><td>分割线 / 输入底</td><td class="numeric">var(--border) / var(--input)</td></tr>
+    <tr><td>--foreground / --muted-foreground</td><td>正文 / 弱文本</td><td class="numeric">var(--foreground) / var(--muted-foreground)</td></tr>
+    <tr><td>--primary / --ring</td><td>主操作 / 聚焦环</td><td class="numeric">var(--primary) / var(--ring)</td></tr>
+    <tr><td>间距</td><td>布局与内边距</td><td class="numeric">4 / 8 / 12 / 16 / 24 / 32 px</td></tr>
+    <tr><td>圆角 / 阴影</td><td>--radius-sm 4 / --radius-md 8 / --radius-lg 12</td><td>面板无阴影；弹窗可用 --shadow-modal</td></tr>
+    <tr><td>字体</td><td>标签/说明 --font-sans；数值 --font-mono</td><td class="numeric">数值列 tabular-nums 不换行不抖动</td></tr>
+  </table>
+</body>
+</html>

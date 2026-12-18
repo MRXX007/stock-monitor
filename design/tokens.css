@@ -1,0 +1,384 @@
+/* ============================================================
+   Libra Design System · 学习小助手（深色行情终端）
+   设计令牌唯一来源（CSS 规范版）；Qt 镜像见 app/core/theme.py。
+   规则：
+   - 颜色/圆角/阴影/间距只读令牌，组件内禁止一次性色值；
+   - 表面层级：--bg → --surface-1 → --surface-2 → --surface-3；
+   - 边框统一 rgba(255,255,255,0.08)，多数卡片靠表面色差 + 圆角 + 轻阴影；
+   - 浮层/弹窗：半透明深色玻璃 + blur(24px) + 1px 半透明白边 + 顶部内高光；
+   - 表格内部保持清晰实底，不用透明玻璃；
+   - 数值统一 var(--font-mono) + font-variant-numeric: tabular-nums。
+   ============================================================ */
+:root {
+  /* ---- 表面层级 ---- */
+  --bg: #0a0e14;
+  --background: var(--bg);
+  --surface-1: #101620;
+  --surface-2: #151d2a;
+  --surface-3: #1b2535;
+  --card: var(--surface-1);
+  --popover: rgba(21, 29, 42, 0.88);
+  --input: #0c121b;
+
+  /* ---- 边框（只用半透明白，不堆 1px 硬灰框） ---- */
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --divider: rgba(255, 255, 255, 0.06);
+
+  /* ---- 文字与强调 ---- */
+  --foreground: #e8eef6;
+  --muted-foreground: #8b98aa;
+  --accent: #6ea8d8;               /* 低饱和强调色，替代高饱和系统蓝 */
+  --primary: var(--accent);
+  --ring: rgba(110, 168, 216, 0.55);
+
+  /* ---- 行情涨跌（A 股红涨绿跌） ---- */
+  --up: #ef5350;
+  --down: #26a69a;
+  --flat: #9e9e9e;
+  --up-light: #ff9e96;
+  --down-light: #5fc9bd;
+  --up-soft: color-mix(in srgb, var(--up) 20%, var(--surface-2));
+  --down-soft: color-mix(in srgb, var(--down) 20%, var(--surface-2));
+  --danger-hover: color-mix(in srgb, var(--up) 24%, var(--surface-2));
+
+  /* ---- 语义 ---- */
+  --error: var(--up);
+  --warn: #d6a244;
+  --chart-bg: #0e141d;
+  --chart-grid: #1a2331;
+  --avg: #b99b52;
+  --favorite-orange: #e69a3c;
+  --favorite-blue: var(--accent);
+  --favorite-red: #ef6b6b;
+
+  /* ---- 派生表面（由令牌混合得到，杜绝“差不多的灰”） ---- */
+  --card-hover: color-mix(in srgb, var(--foreground) 5%, var(--surface-1));
+  --card-raised: var(--surface-2);
+  --selected: color-mix(in srgb, var(--foreground) 4%, var(--surface-2));
+  --row-alt: color-mix(in srgb, var(--foreground) 1.8%, var(--surface-1));
+  --scroll-thumb: color-mix(in srgb, var(--foreground) 15%, var(--border));
+  --neutral-soft: color-mix(in srgb, var(--foreground) 5%, var(--surface-1));
+  --accent-soft: color-mix(in srgb, var(--accent) 20%, var(--surface-2));
+
+  /* ---- 磨砂玻璃（浮层 / 弹窗 / 菜单 / hover 卡） ---- */
+  --glass-bg: rgba(21, 29, 42, 0.88);
+  --glass-bg-strong: rgba(16, 22, 32, 0.92);
+  --glass-border: rgba(255, 255, 255, 0.10);
+  --glass-highlight: rgba(255, 255, 255, 0.08);
+  --glass-blur: blur(24px);
+  --shadow-popover: 0 16px 48px rgba(0, 0, 0, 0.48);
+  --shadow-modal: 0 24px 72px rgba(0, 0, 0, 0.55);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.18);
+
+  /* ---- 间距（4px 基数） ---- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* ---- 圆角（控件 8 / 卡片 12 / 浮层 16 / 弹窗 18~20） ---- */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-2xl: 20px;
+
+  /* ---- 字体 ---- */
+  --font-sans: "Microsoft YaHei UI", "Segoe UI", "PingFang SC", sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", "SFMono-Regular", "Menlo", monospace;
+
+  /* ---- 尺寸 ---- */
+  --watch-width: 440px;
+  --watch-min-width: 320px;
+  --watch-max-width: 460px;
+  --detail-min-width: 420px;
+  --detail-max-width: 680px;
+  --heat-min-width: 240px;
+  --heat-max-width: 420px;
+  --heat-min-height: 200px;
+  --tile-min-w: 90px;
+  --tile-min-h: 64px;
+  --tile-ratio: 0.72;
+  --row-h: 48px;
+  --title-h: 44px;
+  --control-h: 36px;
+  --news-h: 24px;
+  --edge: 8px;
+  --split-hit: 6px;
+}
+
+/* 黑白学习模式：涨跌同色，收藏色灰阶（仍走令牌） */
+[data-scheme="mono"] {
+  --bg: #0a0b0d;
+  --surface-1: #101114;
+  --surface-2: #15161a;
+  --surface-3: #1b1d22;
+  --input: #0c0d10;
+  --foreground: #dfe2e8;
+  --muted-foreground: #969aa2;
+  --accent: #cfd3da;
+  --ring: rgba(207, 211, 218, 0.55);
+  --up: #cdd0d6;
+  --down: #cdd0d6;
+  --flat: #8b8f97;
+  --up-light: #e2e5eb;
+  --down-light: #e2e5eb;
+  --warn: #b9bcc2;
+  --chart-bg: #0e0f12;
+  --chart-grid: #1c1e23;
+  --avg: #8c9098;
+  --favorite-orange: #d4d7dc;
+  --favorite-blue: #d4d7dc;
+  --favorite-red: #d4d7dc;
+  --glass-bg: rgba(21, 22, 26, 0.90);
+  --glass-bg-strong: rgba(16, 17, 20, 0.93);
+}
+
+/* ============================================================
+   组件规范（静态契约；Qt 实现见 app/ui/components.py + app/ui/theme.py）
+   ============================================================ */
+
+/* 卡片 / 面板：表面色差 + 圆角 + 轻阴影，无硬边框 */
+.libra-panel {
+  background: var(--surface-1);
+  border: none;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+}
+.libra-card {
+  background: var(--surface-2);
+  border: none;
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+}
+
+/* 数值：等宽 + 表格数字 */
+.libra-numeric {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.libra-label { font-family: var(--font-sans); color: var(--muted-foreground); }
+
+/* 按钮：primary / ghost 两档 */
+.libra-btn {
+  height: var(--control-h);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-md);
+  border: none;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.libra-btn--primary {
+  background: var(--accent);
+  color: #08111b;
+  font-weight: 600;
+}
+.libra-btn--primary:hover { background: color-mix(in srgb, var(--accent) 82%, white); }
+.libra-btn--ghost {
+  background: transparent;
+  color: var(--muted-foreground);
+}
+.libra-btn--ghost:hover { background: var(--surface-2); color: var(--foreground); }
+.libra-btn--soft {
+  background: var(--surface-2);
+  color: var(--foreground);
+}
+.libra-btn--soft:hover { background: var(--surface-3); }
+
+/* 标题栏图标按钮：32×32，图标 16px，ghost，hover 使用 --surface-2 */
+.libra-icon-btn {
+  width: 32px; height: 32px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; color: var(--muted-foreground);
+  border: none; border-radius: var(--radius-md); cursor: pointer;
+}
+.libra-icon-btn:hover { background: var(--surface-2); color: var(--foreground); }
+.libra-icon-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.libra-icon-btn.is-active { color: var(--accent); }
+.libra-icon-btn.is-close:hover { background: var(--danger-hover); color: var(--up); }
+
+/* 开关：36×20 胶囊 */
+.libra-switch {
+  width: 36px; height: 20px; border-radius: 10px;
+  background: var(--surface-3); border: none; position: relative; cursor: pointer;
+}
+.libra-switch::after {
+  content: ""; position: absolute; width: 14px; height: 14px; border-radius: 50%;
+  top: 3px; left: 3px; background: var(--muted-foreground);
+  transition: left 0.14s ease, background 0.14s ease;
+}
+.libra-switch[aria-checked="true"] { background: var(--accent); }
+.libra-switch[aria-checked="true"]::after { left: 19px; background: #ffffff; }
+
+/* 复选框：16px 圆角方框 */
+.libra-checkbox {
+  width: 16px; height: 16px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong); background: var(--input);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.libra-checkbox[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
+
+/* 输入 / 下拉：高 36，圆角 8 */
+.libra-input, .libra-select {
+  height: var(--control-h);
+  padding: 0 var(--space-3);
+  background: var(--input);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  outline: none;
+}
+.libra-input:focus, .libra-select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* 分段胶囊（分时/日K 周期按钮） */
+.libra-segment {
+  display: inline-flex; padding: 2px; gap: 2px;
+  background: var(--surface-2); border-radius: 999px;
+}
+.libra-segment > button {
+  height: 26px; padding: 0 12px; border: none; border-radius: 999px;
+  background: transparent; color: var(--muted-foreground);
+  font-family: var(--font-sans); font-size: 11px; cursor: pointer;
+}
+.libra-segment > button[aria-selected="true"] {
+  background: var(--accent); color: #08111b; font-weight: 600;
+}
+
+/* 自选分组切换栏：低饱和胶囊 + 中性数量徽标 */
+.libra-group-bar {
+  display: flex; align-items: center; height: 32px;
+  background: var(--surface-1); border-bottom: 1px solid var(--divider);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  overflow: hidden;
+}
+.libra-group-tab {
+  display: inline-flex; align-items: center; gap: 4px; height: 24px;
+  padding: 0 var(--space-2); border-radius: 999px; background: transparent;
+  color: var(--muted-foreground); font-size: 11px; white-space: nowrap; cursor: pointer;
+}
+.libra-group-tab[aria-selected="true"] {
+  background: var(--accent-soft); color: var(--foreground); font-weight: 600;
+}
+.libra-group-badge {
+  padding: 0 5px; border-radius: 999px; background: var(--surface-2);
+  color: var(--muted-foreground); font-size: 10px; font-variant-numeric: tabular-nums;
+}
+
+/* 表格：去竖线，仅弱横线，实底 */
+.libra-table { background: var(--surface-1); border: none; border-radius: var(--radius-md); }
+.libra-table th {
+  background: var(--surface-2); color: var(--muted-foreground);
+  font-size: 10px; font-weight: 600; height: 34px;
+  border: none; border-bottom: 1px solid var(--border);
+}
+.libra-table td {
+  height: 36px; padding: 0 var(--space-2);
+  border: none; border-bottom: 1px solid var(--divider);
+}
+
+/* 玻璃弹窗：半透明深色 + blur(24px) + 1px 半透明白边 + 顶部内高光 + 柔和阴影 */
+.libra-glass {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-popover), inset 0 1px 0 var(--glass-highlight);
+  border-radius: var(--radius-xl);
+}
+/* 数据浮层（自选 hover / 热力图 tooltip）：不透明 popover，保证文字清晰可读 */
+.libra-popover, .libra-hover-card {
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+  border-radius: var(--radius-lg);
+}
+.libra-modal {
+  width: min(100%, 900px);
+  background: linear-gradient(180deg, rgba(27, 37, 53, 0.92), rgba(16, 22, 32, 0.94));
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-modal), inset 0 1px 0 var(--glass-highlight);
+  border-radius: var(--radius-2xl);
+  padding: var(--space-6);
+}
+.libra-modal--settings { max-width: 600px; }
+.libra-modal--stats { max-width: 900px; }
+
+/* 自选股行：中性选中底 + 左侧 2px 强调条；中性板块标签 */
+.libra-row { min-height: var(--row-h); border-bottom: 1px solid var(--divider); }
+.libra-row:hover { background: var(--card-hover); }
+.libra-row.is-selected {
+  background: var(--selected);
+  box-shadow: inset 2px 0 0 0 var(--accent);
+}
+.libra-sector-tag {
+  width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center;
+  background: var(--surface-2); color: var(--muted-foreground);
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+  font-family: var(--font-sans); font-size: 11px; font-weight: 600;
+}
+
+/* 热力图 tab：中性胶囊，选中不用亮蓝/蓝框 */
+.libra-tab {
+  background: transparent; color: var(--muted-foreground);
+  border: none; border-radius: 999px; padding: 4px 10px;
+  cursor: pointer; font-family: var(--font-sans); font-size: 11px;
+}
+.libra-tab:hover { color: var(--foreground); }
+.libra-tab[aria-selected="true"] {
+  background: var(--surface-3); color: var(--foreground); font-weight: 600;
+}
+
+/* 分段选中条 / tab 下划线只用低饱和 accent 或中性白 */
+.libra-indicator { background: var(--accent); }
+.libra-indicator--neutral { background: var(--foreground); }
+
+/* 统计卡：标签小灰、数字大、状态红绿弱底 */
+.libra-stat {
+  background: var(--surface-2); border: none; border-radius: var(--radius-lg);
+  padding: var(--space-3) var(--space-4);
+}
+.libra-stat--up { background: color-mix(in srgb, var(--up) 14%, var(--surface-2)); }
+.libra-stat--down { background: color-mix(in srgb, var(--down) 14%, var(--surface-2)); }
+.libra-stat__label { font-size: 10px; color: var(--muted-foreground); }
+.libra-stat__value { font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+  font-size: 22px; font-weight: 700; color: var(--foreground); }
+
+/* chips / 折叠分组 */
+.libra-chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px;
+  background: var(--surface-3); border-radius: 999px;
+  color: var(--foreground); font-size: 11px; white-space: nowrap;
+}
+.libra-chip b { font-family: var(--font-mono); color: var(--muted-foreground); font-weight: 500; }
+.libra-fold-header {
+  background: transparent; color: var(--muted-foreground); border: none;
+  padding: 8px 4px; text-align: left; cursor: pointer; font-size: 11px;
+}
+.libra-fold-header:hover { color: var(--foreground); }
+
+/* 空态 */
+.libra-empty { background: var(--surface-1); border-radius: var(--radius-lg); }
+.libra-empty__title { color: var(--foreground); font-size: 13px; font-weight: 600; }
+.libra-empty__hint { color: var(--muted-foreground); font-size: 11px; }
+
+/* 可拉伸区域光标 */
+.resize { position: absolute; z-index: 50; }
+.resize-left, .resize-right { top: var(--edge); bottom: var(--edge); width: var(--edge); cursor: ew-resize; }
+.resize-top, .resize-bottom { left: var(--edge); right: var(--edge); height: var(--edge); cursor: ns-resize; }
+.resize-tl { top: 0; left: 0; width: var(--edge); height: var(--edge); cursor: nwse-resize; }
+.resize-tr { top: 0; right: 0; width: var(--edge); height: var(--edge); cursor: nesw-resize; }
+.resize-bl { bottom: 0; left: 0; width: var(--edge); height: var(--edge); cursor: nesw-resize; }
+.resize-br { bottom: 0; right: 0; width: var(--edge); height: var(--edge); cursor: nwse-resize; }

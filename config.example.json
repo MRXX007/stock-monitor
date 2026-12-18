@@ -1,0 +1,143 @@
+{
+  "window_mode": true,
+  "float_mode": false,
+  "taskbar_mode": false,
+  "display_mode": "window",
+  "float_opacity": 0.86,
+  "float_collapsed": false,
+  "float_pinned": true,
+  "float_always_show": false,
+  "float_size": [
+    270,
+    380
+  ],
+  "always_on_top": true,
+  "color_scheme": "classic",
+  "opacity": 1.0,
+  "refresh_interval": 5,
+  "poll_minute_chart": true,
+  "watchlist": [
+    "600519.SH",
+    "000858.SZ",
+    "300750.SZ",
+    "601318.SH"
+  ],
+  "watch_all_codes": [
+    "600519.SH",
+    "000858.SZ",
+    "300750.SZ",
+    "601318.SH"
+  ],
+  "indices": [
+    "sh.000001",
+    "sz.399001",
+    "sz.399006",
+    "sh.000688",
+    "sh.000300",
+    "sh.000905"
+  ],
+  "max_indices": 10,
+  "data_source": "auto",
+  "speed_first": true,
+  "speed_probe_interval": 300,
+  "index_sources": [
+    "eastmoney",
+    "tencent",
+    "tonghuashun",
+    "sina"
+  ],
+  "xgquant": {
+    "url": "127.0.0.1",
+    "port": 8888,
+    "user": "",
+    "password": "",
+    "auth_code": ""
+  },
+  "alerts": {},
+  "quant": {
+    "ma_short": 5,
+    "ma_long": 20,
+    "rsi_period": 14,
+    "rsi_overbought": 70,
+    "rsi_oversold": 30,
+    "min_gap_minutes": 6,
+    "buy_threshold": 50.0,
+    "sell_threshold": 50.0,
+    "confirm_bars": 2,
+    "ema_fast": 12,
+    "ema_slow": 26,
+    "ema_long": 60,
+    "atr_period": 14,
+    "adx_period": 14,
+    "min_factors": 2,
+    "regime_filter": true,
+    "atr_tp_mult": 1.5,
+    "atr_sl_mult": 1.0,
+    "max_atr_pct": 3.0,
+    "weights": {
+      "dev": 1.0,
+      "ma_cross": 1.0,
+      "ma_trend": 1.0,
+      "rsi": 1.0,
+      "breakout": 1.0,
+      "momentum": 1.0,
+      "volume": 1.0,
+      "extreme": 1.0,
+      "trend": 1.0,
+      "divergence": 1.0,
+      "pattern": 1.0,
+      "volatility": 1.0
+    },
+    "auto_optimize": true,
+    "alert_cooldown_minutes": 30,
+    "eval_horizon_minutes": 30,
+    "take_profit_pct": 0.8,
+    "stop_loss_pct": 0.6,
+    "min_samples": 8,
+    "min_new_samples": 6,
+    "target_success_rate": 0.55
+  },
+  "hotkeys": {
+    "toggle_mode": "Ctrl+Alt+S",
+    "enabled": true,
+    "resolved": {},
+    "note": ""
+  },
+  "ticker_enabled": true,
+  "taskbar_stocks": [
+    "600519.SH",
+    "000858.SZ",
+    "300750.SZ",
+    "601318.SH"
+  ],
+  "taskbar_font_size": 13,
+  "watch_cols": {
+    "price": 88,
+    "pct": 88,
+    "alert": 32
+  },
+  "holdings": [],
+  "watch_groups": {
+    "active": "all",
+    "custom": []
+  },
+  "pinned": [],
+  "favorites": {},
+  "watch_width": 460,
+  "sector_heatmap": false,
+  "chart_panel": null,
+  "heat_width": 300,
+  "heat_height": 0,
+  "rapid_alert": {
+    "enabled": true,
+    "window_minutes": 5,
+    "threshold_pct": 3.0,
+    "cooldown_minutes": 10
+  },
+  "window": {
+    "x": 80,
+    "y": 70,
+    "width": 980,
+    "height": 600
+  }
+}
