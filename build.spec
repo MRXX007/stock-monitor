@@ -94,10 +94,14 @@ exe = EXE(
     icon=None,
 )
 
+# GitHub Actions 在线构建：直接输出到 dist 根目录（exe 与 _internal 同级），
+# 便于工作流压缩为 stock-monitor-win64.zip；本地构建仍输出到 dist/学习小助手/ 暂存目录。
+import os as _os
+_coll_name = '.' if _os.environ.get('GITHUB_ACTIONS') == 'true' else '学习小助手'
 coll = COLLECT(
     exe,
     a.binaries,
     a.zipfiles,
     a.datas,
-    name='学习小助手',
+    name=_coll_name,
 )
