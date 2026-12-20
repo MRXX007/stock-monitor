@@ -138,6 +138,12 @@ class RefreshWorker(QObject):
                 else:
                     err_count += 1
             bus().indices_updated.emit(idx_quotes)
+            # v3：把指数快照转发给算法引擎，用于弱市买入门控与相对收益评估
+            if self.engine is not None:
+                try:
+                    self.engine.on_indices(idx_quotes)
+                except Exception:
+                    pass
 
         # 状态栏统一格式：更新时间 | 数据源 | 延迟（去重，不重复拼接“腾讯”）
         source = ""

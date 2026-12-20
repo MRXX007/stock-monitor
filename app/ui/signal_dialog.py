@@ -14,6 +14,7 @@ from app.qt_compat import (
     QApplication, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QFrame,
     QTableWidgetItem, Qt, QColor, QBrush, QScrollArea,
 )
+from app.core.strategy_profile import load_profile
 from app.quant.feedback import STATUS_LABELS, FeedbackStore
 from app.quant.signals import FACTOR_LABELS, clean_weights
 from app.ui.components import Button, MarketTable, Modal
@@ -113,6 +114,28 @@ class SignalStatsDialog(Modal):
             self._card_frames[key] = card
         lay.addLayout(grid)
 
+        # v3/v5 研究指标：真实 IC/IR、分位单调性、在线学习状态
+        self.btn_research = Button("▸  研究指标与学习状态", variant="ghost")
+        self.btn_research.setObjectName("foldBtn")
+        self.btn_research.setCheckable(True)
+        self.btn_research.setChecked(False)
+        self.btn_research.clicked.connect(lambda: self._toggle_fold("research"))
+        lay.addWidget(self.btn_research)
+        self.research_panel = QFrame()
+        rl = QVBoxLayout(self.research_panel)
+        rl.setContentsMargins(SPACE["1"], 0, 0, SPACE["2"])
+        rl.setSpacing(SPACE["2"])
+        self.lbl_research = QLabel("暂无足够样本")
+        self.lbl_research.setObjectName("subInfo")
+        self.lbl_research.setWordWrap(True)
+        rl.addWidget(self.lbl_research)
+        self.lbl_learning = QLabel("在线学习：样本积累中，模型未启用")
+        self.lbl_learning.setObjectName("subInfo")
+        self.lbl_learning.setWordWrap(True)
+        rl.addWidget(self.lbl_learning)
+        self.research_panel.setVisible(False)
+        lay.addWidget(self.research_panel)
+
         # 折叠分组：策略参数 / 因子权重（chips 呈现，不铺小字墙）
         self.btn_params = Button("▸  策略参数", variant="ghost")
         self.btn_params.setObjectName("foldBtn")
@@ -206,6 +229,11 @@ class SignalStatsDialog(Modal):
         return tbl
 
     def _toggle_fold(self, which: str) -> None:
+        if which == "research":
+            show = self.btn_research.isChecked()
+            self.research_panel.setVisible(show)
+            self.btn_research.setText(("▾" if show else "▸") + "  研究指标与学习状态")
+            return
         if which == "params":
             show = self.btn_params.isChecked()
             self.params_panel.setVisible(show)
@@ -279,6 +307,23 @@ class SignalStatsDialog(Modal):
                 extra = f"(成功率{fs['rate']*100:.0f}%,n={fs['samples']})" if fs.get("samples") else ""
                 parts.append(f"{label} {weights.get(k, 1.0):.2f}{extra}")
             self.lbl_weights.setText("因子权重：" + " · ".join(parts))
+
+            # v3/v5 研究指标（真实 Rank IC / IR / 分位单调性 / 学习状态）
+            metrics = st.get("metrics") or {}
+            quant = metrics.get("quantiles") or {}
+            self.lbl_research.setText(
+                f"真实 IC {metrics.get('ic', 0):+.3f} · IR {metrics.get('ir', 0):+.3f} · "
+                f"分位单调性 {'通过' if quant.get('monotonic') else '未通过/样本不足'} · "
+                f"分位价差 {quant.get('spread', 0):+.3f} · "
+                f"平均超额 {st.get('avg_excess', 0):+.3f}%\n"
+                "IC 为信号强度与未来收益的秩相关，非胜率；样本外不达标时模型自动禁用。"
+            )
+            rollback = ("可用 `python tools/profile_cli.py rollback` 回到基线；"
+                        if (load_profile().get("version") or 0) else "尚无策略版本；")
+            self.lbl_learning.setText(
+                f"在线学习：样本库保留最近 90 天，样本外 AUC 低于 0.52 自动禁用模型；{rollback}"
+                "结果可能失效，不构成收益承诺。"
+            )
 
             # 参数 chips（两列紧凑排布）
             self._clear_grid(self._params_grid)

@@ -58,6 +58,13 @@ class MinutePoint:
     price: float
     avg: float           # 均价线
     volume: float        # 成交量(增量)
+    volume_type: str = "incremental"  # incremental / cumulative（provider 声明）
+    quality: str = "ok"               # ok / degraded（均价或量口径异常）
+    # v4：分钟 OHLC / 成交额（东财 trends2 已返回，旧 provider 未保留；缺省 0 时兼容）
+    open: float = 0.0
+    high: float = 0.0
+    low: float = 0.0
+    amount: float = 0.0
 
 
 @dataclass
@@ -77,6 +84,10 @@ class TradeSignal:
     stop_price: float = 0.0
     target_price: float = 0.0
     confidence: float = 0.0
+    # v3：可解释推荐字段（旧记录读取时自动取默认值）
+    contributions: dict = field(default_factory=dict)  # 主因及贡献占比
+    explain: dict = field(default_factory=dict)        # 结构化解释
+    families: List[str] = field(default_factory=list)  # 共振的独立因子族
 
 
 @dataclass

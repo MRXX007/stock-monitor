@@ -78,10 +78,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "rsi_period": 14,
         "rsi_overbought": 70,
         "rsi_oversold": 30,
-        "min_gap_minutes": 6,     # 相邻信号最小间隔(分钟)，避免密集
+        "min_gap_minutes": 4,     # v4：由 6 下调，减少同向信号间隔滞后
         "buy_threshold": 50.0,    # 买入信号强度阈值（自动优化可调 35~72）
         "sell_threshold": 50.0,   # 卖出信号强度阈值
-        "confirm_bars": 2,        # 连续确认根数（去噪）
+        "confirm_bars": 1,        # v4：由 2 下调；更早提示交给领先预警层
         # v2：趋势/位置/波动率过滤
         "ema_fast": 12, "ema_slow": 26, "ema_long": 60,
         "atr_period": 14, "adx_period": 14,
@@ -99,9 +99,41 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "eval_horizon_minutes": 30,     # 决策结果跟踪时长
         "take_profit_pct": 0.8,         # 有利方向波动达到该百分比判定成功
         "stop_loss_pct": 0.6,           # 反向波动达到该百分比判定失败
-        "min_samples": 8,               # 自动优化所需的最少已评估样本
-        "min_new_samples": 6,           # 距上次优化至少新增的评估样本
-        "target_success_rate": 0.55,    # 目标成功率
+        "min_samples": 30,              # v3 优化护栏下限（旧配置低于 30 时自动按 30 处理）
+        "min_new_samples": 10,          # 距上次优化至少新增的评估样本
+        "target_success_rate": 0.55,    # 兼容旧字段；v3 改用期望收益/盈亏比目标
+        # v3 新增
+        "benchmark": "sh.000300",       # 相对收益基准（沪深300）
+        "market_gate": True,            # 弱市买入降权
+        "score_ema_alpha": 0.75,        # v4：由 0.5 上调，降低平滑滞后，1.0 关闭
+        "min_amount": 0.0,              # 推荐过滤：最小成交额（0=不过滤）
+        "limit_pct": 9.8,               # 推荐过滤：涨跌停附近阈值
+        "max_recommendations": 5,       # 横截面推荐 Top-N
+        "holidays": [],                 # 交易日历节假日 "YYYY-MM-DD"
+        "apply_optimization_to_config": False,  # 优化是否写回用户配置（默认否，仅产出影子策略）
+        "leading_enabled": True,        # v4：领先预警（watch/trigger）总开关
+        # v5：全标的样本库与在线学习
+        "sample_enabled": True,         # 对全部自选股采集样本（不依赖提醒开关）
+        "sample_threshold": 15.0,       # 采样最低规则分，过滤无意义样本
+        "sample_interval_minutes": 2,   # 采样间隔（分钟），控制样本规模
+        "outcome_horizon_minutes": 10,  # 样本结果跟踪时长（交易分钟）
+        "outcome_target_pct": 0.25,     # 样本正类阈值（%）
+        "learn_enabled": True,          # 在线增量学习总开关
+        # 产品定位：仓位纪律与风控助手。研究回测/信号默认关闭，与实盘提示隔离。
+        "research_mode_enabled": False, # 研究模式（推荐/信号/回测）默认关闭
+        "research_fixed_params": True,  # 研究模式固定参数，禁止按结果调阈值
+        # P5 服务层（默认关闭；手机端需要时开启）
+        "service_enabled": False,       # 是否随桌面端启动本地 API 服务
+        "service_port": 8765,           # 本地服务端口
+        "service_token": "",            # 访问 token（留空则不鉴权，仅限可信网络）
+        # 个人风控参数（纪律引擎）
+        "risk": {
+            "max_position_pct": 20.0, "max_total_pct": 70.0,
+            "risk_per_trade_pct": 1.0, "stop_loss_pct": 5.0,
+            "take_profit_pct": 10.0, "cooldown_minutes": 30,
+            "max_trades_per_day": 3, "max_consecutive_losses": 3,
+            "avoid_chase_pct": 3.0,
+        },
     },
     # 全局快捷键：仅保留一个“学习模式一键显示/隐藏”，对悬浮/窗口/任务栏三种模式均生效
     "hotkeys": {
@@ -115,6 +147,17 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # 任务栏轮播股票：默认加入默认自选池前 10 只（最多 10 只）
     "taskbar_stocks": ["600519.SH", "000858.SZ", "300750.SZ", "601318.SH"],
     "taskbar_font_size": 13,          # 任务栏滚动条字体高度（px，8~24）
+    # 采集配置（盘中自动任务用；范围固化，不依赖临时 --codes）
+    "collection": {
+        "candidates": [],             # 候选池（可手动填，最多100）
+        "sectors": [],                # 行业板块代码（如 BK0477）
+        "use_watchlist": True,        # 采集范围含自选
+        "use_holdings": True,         # 采集范围含持仓
+        "interval_minutes": 5,        # 盘中采集间隔（1或5分钟）
+        "max_symbols": 120,           # 标的硬上限
+        "source": "auto",             # auto/eastmoney/tencent
+        "note": "交易日持久化到 market_data.db，不覆盖历史",
+    },
     # 自选股列宽（可在列表表头拖动分隔线调整，持久化）
     "watch_cols": {"price": 88, "pct": 88, "alert": 32},
     # 自选分组：系统分组 all（自选分组）/ holding（持仓）固定存在；custom 为用户自定义

@@ -192,7 +192,12 @@ class EastmoneyProvider(DataProvider):
                 # 绝不退化成 price，否则均价线会与价格线完全重合。
                 if avg <= 0 or (price > 0 and not (price * 0.5 <= avg <= price * 2.0)):
                     avg = calc_avg or (preclose or price)
-                points.append(MinutePoint(time=t, price=price, avg=round(avg, 3), volume=vol))
+                points.append(MinutePoint(
+                    time=t, price=price, avg=round(avg, 3), volume=vol,
+                    open=float(parts[1]) if len(parts) > 1 and parts[1] not in ("", "-") else price,
+                    high=high, low=low,
+                    amount=float(parts[6]) if len(parts) > 6 and parts[6] not in ("", "-") else 0.0,
+                ))
             return ChartData(code=code, name=name, prev_close=preclose, points=points, status="ok")
         except Exception as e:
             # 主接口限流/失败时，尝试 1 分钟 K 线备用接口
@@ -229,7 +234,12 @@ class EastmoneyProvider(DataProvider):
             cum_vol += vol
             cum_pv += ((high + low + price) / 3.0) * vol
             avg = (cum_pv / cum_vol) if cum_vol > 0 else price
-            points.append(MinutePoint(time=t, price=price, avg=round(avg, 3), volume=vol))
+            points.append(MinutePoint(
+                time=t, price=price, avg=round(avg, 3), volume=vol,
+                open=float(parts[1]) if len(parts) > 1 else price,
+                high=high, low=low,
+                amount=float(parts[6]) if len(parts) > 6 else 0.0,
+            ))
         preclose = float(data.get("preKPrice") or 0) or (points[0].price if points else 0)
         return ChartData(code=code, name=str(data.get("name") or ""),
                          prev_close=preclose, points=points, status="ok")

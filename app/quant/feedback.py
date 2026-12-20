@@ -1,16 +1,11 @@
-"""
-算法提醒反馈闭环：决策记录 / 结果跟踪 / 成败归因 / 参数自动优化（纯逻辑，无 GUI）。
+"""算法提醒反馈闭环 v3：决策记录 / 路径评估 / 真实统计 / 版本化优化（纯逻辑，无 GUI）。
 
 闭环流程：
-  1. 预警股票出现买卖信号 → 生成 DecisionRecord（提醒时间、股票、信号类型、
-     触发依据、决策内容、当时阈值与权重快照），持久化到 feedback.json。
-  2. 每次行情刷新用最新价检查未结记录：达到止盈/止损立即判定，或跟踪期满
-     按方向收益判定 win / loss / neutral。
-  3. 自动分析成败原因：结合触发因子与历史因子成功率，找出拖累因子 /
-     贡献因子，写入 analysis。
-  4. auto_optimize：样本足够后根据各因子历史成功率平滑调整 quant.weights，
-     并按买入/卖出成功率调整 buy_threshold / sell_threshold，写入配置并
-     追加优化记录，实现持续提升提醒成功率。
+  1. 信号 → DecisionRecord（含参考价、止盈止损、因子、权重快照、策略版本）；
+  2. 每次刷新用「跟踪期内的路径高低价 + 基准指数」评估结果，交易分钟计时；
+  3. 统计真实 Rank IC / IR / 分位单调性，取代旧版 ±1 均值冒充 IC；
+  4. auto_optimize 只在样本充足、单调性通过、验证窗期望收益为正时产出
+     带版本号的影子策略，不直接改写用户 config.json；可一键启用 / 回滚。
 """
 from __future__ import annotations
 
@@ -21,11 +16,16 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
+from app.core.strategy_profile import create_candidate
+from app.core.trading_calendar import parse_holidays, session_minutes_between
+from app.quant.calibration import calibration_from_records
+from app.quant.metrics import (daily_ic, information_ratio, quantile_returns,
+                               rank_ic, validation_improves, walk_forward_split)
 from app.quant.signals import DEFAULT_WEIGHTS, FACTOR_LABELS, clean_weights
 
-MAX_RECORDS = 400          # 记录上限，超出时丢弃最旧的已评估记录
+MAX_RECORDS = 400
 STATUS_LABELS = {"open": "待跟踪", "win": "成功", "loss": "失败", "neutral": "中性"}
 
 
@@ -35,36 +35,45 @@ def fmt_time(ts: Optional[float] = None) -> str:
 
 @dataclass
 class DecisionRecord:
-    """一次算法提醒决策及其实际结果。"""
+    """一次算法提醒决策及其实际结果。新增字段均带默认值，兼容旧 feedback.json。"""
     id: str
     code: str
     name: str
     kind: str                      # buy / sell
-    time: str                      # 提醒时间 "YYYY-MM-DD HH:MM:SS"
+    time: str                      # "YYYY-MM-DD HH:MM:SS"
     created_ts: float
-    price: float                   # 提醒时价格
-    score: float                   # 信号强度
-    reason: str                    # 触发依据（算法给出的中文原因）
-    factors: List[str] = field(default_factory=list)   # 触发因子 key
-    decision: str = ""             # 决策内容（参考价/止盈止损/跟踪时长）
-    params: Dict[str, Any] = field(default_factory=dict)  # 当时阈值/权重快照
-    status: str = "open"           # open / win / loss / neutral
+    price: float
+    score: float
+    reason: str
+    factors: List[str] = field(default_factory=list)
+    decision: str = ""
+    params: Dict[str, Any] = field(default_factory=dict)
+    status: str = "open"
     outcome_time: str = ""
     outcome_price: float = 0.0
-    outcome_pct: float = 0.0       # 方向收益(%)：买入涨为正，卖出跌为正
-    analysis: str = ""             # 自动成败原因分析
-    deadline_ts: float = 0.0       # 跟踪截止时间戳
+    outcome_pct: float = 0.0
+    analysis: str = ""
+    deadline_ts: float = 0.0
+    # v3
+    horizon_sessions: int = 30
+    benchmark_code: str = ""
+    benchmark_price: float = 0.0
+    benchmark_outcome: float = 0.0
+    excess_pct: float = 0.0
+    path_high: float = 0.0
+    path_low: float = 0.0
+    path_quality: str = "snapshot"
+    profile_version: int = 0
 
 
 @dataclass
 class OptimizationRecord:
-    """一次自动优化操作记录。"""
     time: str
-    samples: int                   # 累计已判定样本数
-    success_rate: float            # 优化前成功率 0~1
-    changes: List[str] = field(default_factory=list)   # 具体调整项
-    reason: str = ""               # 触发本次优化的原因
-    effect: str = ""               # 预期效果 / 后续观察说明
+    samples: int
+    success_rate: float
+    changes: List[str] = field(default_factory=list)
+    reason: str = ""
+    effect: str = ""
 
 
 def _from_dict(cls, data: dict):
@@ -79,6 +88,7 @@ def _from_dict(cls, data: dict):
 
 class FeedbackStore:
     """提醒记录与优化记录的线程安全持久化存储（JSON）。"""
+    MAX_RECORDS = MAX_RECORDS
 
     def __init__(self, path: str):
         self.path = path
@@ -90,7 +100,6 @@ class FeedbackStore:
         self._last_save = 0.0
         self.load()
 
-    # ---------- 持久化 ----------
     def load(self) -> None:
         if not self.path or not os.path.exists(self.path):
             return
@@ -104,7 +113,6 @@ class FeedbackStore:
                 self.optimizations = [o for o in opts if o is not None][-200:]
                 self.suppressed = int(raw.get("suppressed", 0) or 0)
         except Exception:
-            # 文件损坏时从空记录开始，不阻断启动
             self.records, self.optimizations, self.suppressed = [], [], 0
 
     def save(self) -> None:
@@ -129,7 +137,6 @@ class FeedbackStore:
             pass
 
     def flush(self) -> None:
-        """有改动时立即落盘（用于评估结果更新）。"""
         if self._dirty or self.records:
             self.save()
 
@@ -137,12 +144,10 @@ class FeedbackStore:
         if self._dirty and time.time() - self._last_save >= 2.0:
             self.save()
 
-    # ---------- 写入 ----------
     def add_record(self, rec: DecisionRecord) -> None:
         with self._lock:
             self.records.append(rec)
             if len(self.records) > MAX_RECORDS:
-                # 保留全部未结记录 + 最新的已结记录
                 opens = [r for r in self.records if r.status == "open"]
                 closed = [r for r in self.records if r.status != "open"]
                 keep_closed = closed[-(MAX_RECORDS - len(opens)):] if len(opens) < MAX_RECORDS else []
@@ -158,16 +163,57 @@ class FeedbackStore:
         self.save()
 
     def note_suppressed(self) -> None:
-        """记录一次因冷却期被抑制的重复提醒。"""
         with self._lock:
             self.suppressed += 1
             self._dirty = True
         self._save_throttled()
 
-    # ---------- 查询 ----------
     def open_records(self) -> List[DecisionRecord]:
         with self._lock:
             return [r for r in self.records if r.status == "open"]
+
+    @staticmethod
+    def _factor_stats(recs: List[DecisionRecord]) -> Dict[str, dict]:
+        """因子有效性：样本数、平滑胜率、真实 Rank IC / IR、近期胜率、平均超额收益。
+
+        IC = Spearman(信号强度, 未来方向收益)；IR = 按交易日聚合 IC 的均值/标准差。
+        样本不足时 IC / IR 强制为 0，防止自动优化过拟合。
+        """
+        out: Dict[str, dict] = {}
+        for r in recs:
+            if r.status not in ("win", "loss"):
+                continue
+            ret = r.excess_pct if r.excess_pct else r.outcome_pct
+            for k in (r.factors or []):
+                st = out.setdefault(k, {"samples": 0, "wins": 0, "losses": 0,
+                                        "_pairs": [], "_recs": []})
+                st["samples"] += 1
+                st["_pairs"].append((r.score, ret))
+                st["_recs"].append(r)
+                if r.status == "win":
+                    st["wins"] += 1
+                else:
+                    st["losses"] += 1
+        for st in out.values():
+            n = int(st["samples"])
+            wins = int(st["wins"])
+            st["rate"] = wins / n if n else 0.0
+            st["rate_adj"] = round((wins + 1.0) / (n + 2.0), 3)
+            pairs = st.pop("_pairs")
+            subrecs = st.pop("_recs")
+            st["ic"] = round(rank_ic(pairs), 3)
+            st["ir"] = information_ratio(daily_ic(subrecs)) if n >= 10 else 0.0
+            recent = [r for r in subrecs[-10:]]
+            st["recent_rate"] = round((sum(1 for r in recent if r.status == "win") + 1.0) /
+                                      (len(recent) + 2.0), 3)
+            rets = [(r.excess_pct if r.excess_pct else r.outcome_pct) for r in subrecs]
+            st["avg_excess"] = round(sum(rets) / len(rets), 4) if rets else 0.0
+        return out
+
+    def factor_stats(self) -> Dict[str, dict]:
+        with self._lock:
+            recs = list(self.records)
+        return self._factor_stats(recs)
 
     def stats(self) -> Dict[str, Any]:
         with self._lock:
@@ -181,236 +227,268 @@ class FeedbackStore:
             n = sum(1 for r in items if r.status == "neutral")
             o = sum(1 for r in items if r.status == "open")
             decided = w + l
-            rate = (w / decided) if decided else None
             rets = [r.outcome_pct for r in items if r.status in ("win", "loss")]
-            avg = (sum(rets) / len(rets)) if rets else 0.0
+            exc = [r.excess_pct for r in items if r.status in ("win", "loss")]
             return {
                 "total": len(items), "wins": w, "losses": l, "neutral": n, "open": o,
-                "decided": decided, "success_rate": rate, "avg_return": round(avg, 3),
+                "decided": decided, "success_rate": (w / decided) if decided else None,
+                "avg_return": round(sum(rets) / len(rets), 3) if rets else 0.0,
+                "avg_excess": round(sum(exc) / len(exc), 3) if exc else 0.0,
             }
 
         overall = _calc(recs)
-        by_kind = {
+        overall["by_kind"] = {
             "buy": _calc([r for r in recs if r.kind == "buy"]),
             "sell": _calc([r for r in recs if r.kind == "sell"]),
         }
-        overall["by_kind"] = by_kind
         overall["factors"] = self._factor_stats(recs)
         overall["suppressed"] = suppressed
         overall["optimizations"] = len(opts)
+        closed = [r for r in recs if r.status in ("win", "loss")]
+        ics = daily_ic(closed)
+        q = quantile_returns(closed)
+        overall["metrics"] = {
+            "daily_ic": ics, "ic": round(sum(v for _, v in ics) / len(ics), 4) if ics else 0.0,
+            "ir": information_ratio(ics), "quantiles": q,
+            "calibration": calibration_from_records(closed).to_dict(),
+        }
         return overall
-
-    @staticmethod
-    def _factor_stats(recs: List[DecisionRecord]) -> Dict[str, dict]:
-        """因子有效性：样本数、原始胜率、拉普拉斯平滑胜率、IC/IR 与近期胜率。
-
-        IC 用因子出现后的方向收益序列与理想方向的相关代理（win=+1 / loss=-1），
-        IR = 均值 / 标准差，样本不足时强制收敛到 0，防止自动优化过拟合。
-        """
-        out: Dict[str, dict] = {}
-        for r in recs:
-            if r.status not in ("win", "loss"):
-                continue
-            for k in (r.factors or []):
-                st = out.setdefault(k, {"samples": 0, "wins": 0, "losses": 0, "outcomes": []})
-                st["samples"] += 1
-                st["outcomes"].append(1.0 if r.status == "win" else -1.0)
-                if r.status == "win":
-                    st["wins"] += 1
-                else:
-                    st["losses"] += 1
-        for st in out.values():
-            n = int(st["samples"])
-            wins = int(st["wins"])
-            st["rate"] = wins / n if n else 0.0
-            st["rate_adj"] = (wins + 1.0) / (n + 2.0)   # 贝叶斯平滑（先验 0.5）
-            seq = st.pop("outcomes", [])
-            if len(seq) >= 3:
-                mean = sum(seq) / len(seq)
-                var = sum((x - mean) ** 2 for x in seq) / (len(seq) - 1)
-                sd = math.sqrt(var)
-                st["ir"] = round(mean / sd, 3) if sd > 1e-9 else 0.0
-                st["ic"] = round(mean, 3)
-            else:
-                st["ir"] = 0.0
-                st["ic"] = 0.0
-            recent = seq[-10:]
-            st["recent_rate"] = round((sum(1 for x in recent if x > 0) + 1.0) /
-                                      (len(recent) + 2.0), 3) if recent else st["rate_adj"]
-            st["rate_adj"] = round(st["rate_adj"], 3)
-        return out
-
-    def factor_stats(self) -> Dict[str, dict]:
-        with self._lock:
-            recs = list(self.records)
-        return self._factor_stats(recs)
 
 
 # ---------- 结果评估 ----------
 def favorable_pct(kind: str, entry: float, price: float) -> float:
-    """方向收益(%)：买入看涨为正，卖出看跌为正。"""
     if entry <= 0 or price <= 0:
         return 0.0
-    if kind == "buy":
-        return (price - entry) / entry * 100.0
-    return (entry - price) / entry * 100.0
+    return (price - entry) / entry * 100.0 if kind == "buy" else (entry - price) / entry * 100.0
+
+
+def _number(value, default: float) -> float:
+    try:
+        v = float(value)
+        return v if math.isfinite(v) else default
+    except (TypeError, ValueError):
+        return default
 
 
 def evaluate_record(rec: DecisionRecord, price: float, now_ts: float,
-                    quant_cfg: dict, factor_stats: Optional[Dict[str, dict]] = None) -> bool:
-    """用最新价评估一条未结记录；判定成立时写入结果与分析并返回 True。"""
+                    quant_cfg: dict, factor_stats: Optional[Dict[str, dict]] = None,
+                    *, path_high: Optional[float] = None,
+                    path_low: Optional[float] = None,
+                    benchmark_pct: Optional[float] = None) -> bool:
+    """用最新价与跟踪期路径评估一条未结记录；判定成立时写入结果并返回 True。
+
+    v3 口径：
+      - 交易分钟计时（午休 / 隔夜 / 周末不推进）；
+      - 有路径数据时按盘中最高/最低判定止盈止损，避免只看离散快照；
+      - 胜负以相对基准的超额收益为主，基准缺失时退回绝对收益。
+    """
     if rec.status != "open" or price <= 0 or rec.price <= 0:
         return False
     qcfg = quant_cfg or {}
-    # 优先使用信号生成时的 ATR 动态止盈止损；旧记录退回全局配置
     rp = rec.params if isinstance(rec.params, dict) else {}
-    try:
-        tp = float(rp.get("take_profit_pct", qcfg.get("take_profit_pct", 0.8)))
-    except (TypeError, ValueError):
-        tp = float(qcfg.get("take_profit_pct", 0.8))
-    try:
-        sl = float(rp.get("stop_loss_pct", qcfg.get("stop_loss_pct", 0.6)))
-    except (TypeError, ValueError):
-        sl = float(qcfg.get("stop_loss_pct", 0.6))
-    horizon = int(qcfg.get("eval_horizon_minutes", 30))
-    fav = favorable_pct(rec.kind, rec.price, price)
+    tp = _number(rp.get("take_profit_pct", qcfg.get("take_profit_pct", 0.8)), 0.8)
+    sl = _number(rp.get("stop_loss_pct", qcfg.get("stop_loss_pct", 0.6)), 0.6)
+    horizon = max(1, int(_number(qcfg.get("eval_horizon_minutes", 30), 30)))
+    target = _number(rp.get("target_price", 0.0), 0.0)
+    stop = _number(rp.get("stop_price", 0.0), 0.0)
+    if target <= 0:
+        target = rec.price * (1 + tp / 100.0) if rec.kind == "buy" else rec.price * (1 - tp / 100.0)
+    if stop <= 0:
+        stop = rec.price * (1 - sl / 100.0) if rec.kind == "buy" else rec.price * (1 + sl / 100.0)
 
+    fav = favorable_pct(rec.kind, rec.price, price)
+    bench_dir = 0.0
+    if benchmark_pct is not None:
+        b = _number(benchmark_pct, 0.0)
+        bench_dir = b if rec.kind == "buy" else -b
+    rec.excess_pct = round(fav - bench_dir, 3)
+    decision_ret = rec.excess_pct if benchmark_pct is not None else fav
+
+    # 路径高低：引擎按分钟序列提供；两者都提供时标记 intraday
+    if path_high is not None:
+        rec.path_high = round(max(float(path_high), rec.price, price), 4)
+    if path_low is not None:
+        rec.path_low = round(min(float(path_low), rec.price, price), 4)
+    if path_high is not None and path_low is not None:
+        rec.path_quality = "intraday"
+    rec.benchmark_outcome = round(_number(benchmark_pct, 0.0), 4) if benchmark_pct is not None else 0.0
+
+    hit_tp = hit_sl = False
+    if rec.path_quality == "intraday":
+        if rec.kind == "buy":
+            hit_tp = rec.path_high >= target
+            hit_sl = rec.path_low <= stop
+        else:
+            hit_tp = rec.path_low <= target
+            hit_sl = rec.path_high >= stop
+    else:
+        hit_tp = decision_ret >= tp
+        hit_sl = decision_ret <= -sl
+
+    holidays = parse_holidays(qcfg.get("holidays"))
+    elapsed = session_minutes_between(rec.created_ts, now_ts, holidays)
     status = None
     reason = ""
-    if fav >= tp:
-        status = "win"
-        reason = f"{rec.kind == 'buy' and '买入' or '卖出'}后 {horizon} 分钟跟踪期内有利波动 {fav:+.2f}%，达到止盈目标 +{tp:g}%"
-    elif fav <= -sl:
+    # 路径同时触及两端时按不利方向判定（保守），避免把噪声算成成功
+    if hit_sl:
         status = "loss"
-        reason = f"走势反向波动 {fav:+.2f}%，触发止损线 -{sl:g}%"
-    elif now_ts >= rec.deadline_ts:
-        if fav > 0.05:
+        reason = f"走势反向波动触及失效价 {stop:.2f}（方向收益 {fav:+.2f}%，超额 {rec.excess_pct:+.2f}%）"
+    elif hit_tp:
+        status = "win"
+        reason = f"达到目标价 {target:.2f}（方向收益 {fav:+.2f}%，超额 {rec.excess_pct:+.2f}%）"
+    elif elapsed >= horizon:
+        if decision_ret > 0.05:
             status = "win"
-            reason = f"跟踪期结束，方向收益 {fav:+.2f}% 小幅占优"
-        elif fav < -0.05:
+        elif decision_ret < -0.05:
             status = "loss"
-            reason = f"跟踪期结束，方向收益 {fav:+.2f}% 未能延续"
         else:
             status = "neutral"
-            reason = f"跟踪期结束，价格基本持平（{fav:+.2f}%），中性结果"
+        reason = (f"跟踪期满（{elapsed:.0f}/{horizon} 交易分钟），方向收益 {fav:+.2f}%，"
+                  f"超额 {rec.excess_pct:+.2f}%")
     if not status:
         return False
 
-    # 自动归因分析：结合触发因子与历史因子成功率
     fs = factor_stats or {}
     high, low = [], []
     for k in (rec.factors or []):
         st = fs.get(k) or {}
-        if st.get("samples", 0) >= 2:
-            rate = st.get("wins", 0) / max(1, st["samples"])
-            if rate >= 0.6:
+        if int(st.get("samples", 0)) >= 5:
+            rate = float(st.get("rate_adj", 0.5))
+            if rate >= 0.55:
                 high.append(FACTOR_LABELS.get(k, k))
-            elif rate <= 0.45:
+            elif rate <= 0.42:
                 low.append(FACTOR_LABELS.get(k, k))
     names = [FACTOR_LABELS.get(k, k) for k in (rec.factors or [])] or ["综合评分"]
-    threshold = float(rec.params.get("buy_threshold" if rec.kind == "buy" else "sell_threshold", 50.0)) \
-        if isinstance(rec.params, dict) else 50.0
-
     if status == "win":
         extra = f"；稳定贡献因子：{'、'.join(high)}" if high else f"；贡献因子：{'、'.join(names)}"
-        analysis = f"{reason}{extra}。"
     elif status == "loss":
-        if low:
-            extra = f"；主要拖累因子：{'、'.join(low)}（历史成功率偏低，后续将下调权重）"
-        elif rec.score <= threshold + 8:
-            extra = "；信号强度接近阈值，属于弱信号，后续将收紧阈值过滤"
-        else:
-            extra = "；信号后动能未能延续，判定为短线噪声波动"
-        analysis = f"{reason}{extra}。"
+        extra = (f"；主要拖累因子：{'、'.join(low)}（平滑胜率偏低，后续将降权）" if low
+                 else "；信号后动能未能延续，判定为短线噪声波动")
     else:
-        analysis = f"{reason}；多空力量均衡，未形成有效方向。"
-
+        extra = "；多空力量均衡，未形成有效方向"
     rec.status = status
     rec.outcome_time = fmt_time(now_ts)
     rec.outcome_price = round(float(price), 4)
     rec.outcome_pct = round(fav, 3)
-    rec.analysis = analysis
+    rec.analysis = reason + extra + "。"
     return True
 
 
 # ---------- 自动优化 ----------
 def auto_optimize(config, store: FeedbackStore) -> Optional[OptimizationRecord]:
-    """根据已评估结果自动调整因子权重与买卖阈值；有改动时返回优化记录。"""
+    """样本充足 + 单调性通过 + 验证窗为正时，产出影子策略版本。
+
+    不直接改写 config.json 的 quant 权重 / 阈值；仅当
+    quant.apply_optimization_to_config = true 时才兼容旧行为写回。
+    """
     q = config.data.setdefault("quant", {})
     if not isinstance(q, dict):
         q = {}
         config.data["quant"] = q
+    if not q.get("auto_optimize", True):
+        return None
     st = store.stats()
     decided = int(st["wins"]) + int(st["losses"])
-    min_samples = max(4, int(q.get("min_samples", 8)))
+    min_samples = max(30, int(_number(q.get("min_samples", 30), 30)))
     if decided < min_samples:
         return None
-    # 没有新增评估样本时不重复调整（避免参数在相同数据上空转）
-    if decided <= int(q.get("last_optimized_samples", 0) or 0):
+    if decided <= int(_number(q.get("last_optimized_samples", 0), 0)):
         return None
-    rate = st["success_rate"] if st["success_rate"] is not None else 0.0
-    target = float(q.get("target_success_rate", 0.55))
-    changes: List[str] = []
-    # 近期样本优先：避免全历史成功率把已失效的旧模式一直保留
-    recent = [r for r in store.records if r.status in ("win", "loss")][-20:]
-    recent_rate = (sum(1 for r in recent if r.status == "win") / len(recent)) if recent else rate
+    if store.optimizations:
+        try:
+            last = datetime.strptime(store.optimizations[-1].time, "%Y-%m-%d %H:%M:%S")
+            if (datetime.now() - last).total_seconds() < 86400:
+                return None
+        except (ValueError, TypeError):
+            pass
 
-    # 1) 买卖阈值：近 20 条成功率偏低收紧（少而精），偏高适度放宽；幅度按样本量收敛
-    for kind, key, label in (("buy", "buy_threshold", "买入"), ("sell", "sell_threshold", "卖出")):
-        subset = [r for r in recent if r.kind == kind]
-        n = len(subset)
-        cur = float(q.get(key, 50.0))
-        new = cur
-        if n >= 4:
-            r = sum(1 for x in subset if x.status == "win") / n
-            step = 3.0 if n >= 8 else 1.5
-            if r < target - 0.05:
-                new = min(72.0, cur + step)
-            elif r > target + 0.13:
-                new = max(35.0, cur - step)
-        if abs(new - cur) >= 0.01:
-            q[key] = round(new, 1)
-            changes.append(f"{label}阈值 {cur:g} → {new:g}（近{n}条胜率{r if n >= 4 else 0:.0%}）")
+    closed = [r for r in store.records if r.status in ("win", "loss")]
+    mono = quantile_returns(closed)
+    if not mono.get("monotonic") or float(mono.get("spread", 0)) <= 0:
+        return None
+    train, valid = walk_forward_split(closed)
+    if not validation_improves(train, valid):
+        return None
 
-    # 2) 因子权重：平滑胜率 + IR + 近期胜率共同决定，样本少则不动（防过拟合）
     old_w = clean_weights(q.get("weights"))
     new_w = dict(old_w)
+    changes: List[str] = []
     for fkey, fst in (st.get("factors") or {}).items():
         if fkey not in DEFAULT_WEIGHTS:
             continue
         n = int(fst.get("samples", 0))
-        if n < 5:
+        if n < 20:
             continue
-        adj = float(fst.get("rate_adj", fst.get("rate", 0.5)))
-        ir = max(-0.6, min(0.6, float(fst.get("ir", 0.0))))
-        recent_r = float(fst.get("recent_rate", adj))
-        tgt = 1.0 + (adj - 0.5) * 1.6 + ir * 0.3 + (recent_r - 0.5) * 0.4
-        tgt = max(0.5, min(1.8, tgt))
+        adj = _number(fst.get("rate_adj", 0.5), 0.5)
+        ic = max(-0.5, min(0.5, _number(fst.get("ic", 0.0), 0.0)))
+        ir = max(-0.5, min(0.5, _number(fst.get("ir", 0.0), 0.0)))
+        recent = _number(fst.get("recent_rate", adj), adj)
+        target = 1.0 + (adj - 0.5) * 1.2 + ic * 0.2 + ir * 0.1 + (recent - 0.5) * 0.3
+        target = max(0.7, min(1.3, target))
         old = old_w.get(fkey, 1.0)
-        # 样本量越大，目标权重话语权越高
-        alpha = min(0.45, 0.15 + n * 0.02)
-        val = round(max(0.5, min(1.8, old * (1 - alpha) + tgt * alpha)), 2)
-        if abs(val - old) >= 0.03:
+        alpha = min(0.25, 0.08 + n * 0.005)
+        val = old * (1 - alpha) + target * alpha
+        val = max(old * 0.90, min(old * 1.10, val))   # 单次 ≤10%
+        val = max(0.7, min(1.3, val))                  # 累计 ≤30%
+        val = round(val, 3)
+        if abs(val - old) >= 0.02:
             new_w[fkey] = val
             changes.append(f"因子权重·{FACTOR_LABELS.get(fkey, fkey)} {old:.2f} → {val:.2f}"
-                           f"(IC {float(fst.get('ic', 0)):+.2f}/IR {ir:+.2f})")
+                           f"(IC {ic:+.2f}/IR {ir:+.2f})")
 
+    bt_old = _number(q.get("buy_threshold", 50), 50)
+    st_old = _number(q.get("sell_threshold", 50), 50)
+    bt_new = st_new = None
+    for kind, key, label, cur in (("buy", "buy_threshold", "买入", bt_old),
+                                  ("sell", "sell_threshold", "卖出", st_old)):
+        subset = [r for r in closed[-20:] if r.kind == kind]
+        if len(subset) < 8:
+            continue
+        rate = sum(1 for r in subset if r.status == "win") / len(subset)
+        if rate < 0.45:
+            new = min(72.0, cur + 2.0)
+        elif rate > 0.62:
+            new = max(35.0, cur - 2.0)
+        else:
+            new = cur
+        if abs(new - cur) >= 0.01:
+            changes.append(f"{label}阈值 {cur:g} → {new:g}（近{len(subset)}条胜率{rate:.0%}）")
+            if kind == "buy":
+                bt_new = new
+            else:
+                st_new = new
     if not changes:
         return None
 
-    q["weights"] = new_w
+    calib = calibration_from_records(closed)
+    metrics = {
+        "samples": decided, "success_rate": round(st["success_rate"] or 0, 4),
+        "ic": round(st["metrics"]["ic"], 4), "ir": st["metrics"]["ir"],
+        "quantiles": mono,
+    }
+    candidate = create_candidate(
+        q, new_w,
+        bt_new if bt_new is not None else bt_old,
+        st_new if st_new is not None else st_old,
+        calib, metrics, changes,
+    )
+    if q.get("apply_optimization_to_config", False):
+        q["weights"] = new_w
+        if bt_new is not None:
+            q["buy_threshold"] = bt_new
+        if st_new is not None:
+            q["sell_threshold"] = st_new
+        config.save()
     q["last_optimized_samples"] = decided
     config.save()
-    reason = (
-        f"累计评估 {decided} 条，整体成功率 {rate:.0%}，近 {len(recent)} 条 {recent_rate:.0%}"
-        f"（目标 {target:.0%}；买入 {(st['by_kind']['buy'].get('success_rate') or 0):.0%} / "
-        f"卖出 {(st['by_kind']['sell'].get('success_rate') or 0):.0%}）。"
-        "近 20 条优先 + 因子 IC/IR 与样本量平滑，收紧低质量信号并强化稳定因子。"
-    )
+
     opt = OptimizationRecord(
-        time=fmt_time(), samples=decided, success_rate=round(rate, 4),
-        changes=changes, reason=reason,
-        effect=f"预期提升提醒成功率；后续再有 {max(3, int(q.get('min_new_samples', 6)))} 条新结果将重新评估。",
+        time=fmt_time(), samples=decided, success_rate=round(st["success_rate"] or 0, 4),
+        changes=changes,
+        reason=(f"累计 {decided} 条已判定样本；分位单调性通过（价差 {mono['spread']:+.3f}），"
+                f"验证窗期望收益为正；IC {metrics['ic']:+.3f} / IR {metrics['ir']:+.3f}。"),
+        effect=(f"已生成影子策略 v{candidate['version']}，不自动生效；"
+                f"可在统计面板启用或回滚。后续再有 {max(10, int(q.get('min_new_samples', 10)))} 条新结果将重新评估。"),
     )
     store.add_optimization(opt)
     return opt

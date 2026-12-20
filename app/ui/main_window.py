@@ -29,6 +29,7 @@ from app.data.refresh_manager import RefreshManager
 from app.quant.engine import SignalAlertEngine
 from app.quant.feedback import FeedbackStore
 from app.quant.signals import QuantParams, detect_signals
+from app.service.product_client import ProductClient
 from app.qt_compat import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QStackedWidget, QPushButton,
     QFrame, Qt, QPoint, QTimer, QApplication, QCursor, QEvent, QSlider, QComboBox, QLineEdit,
@@ -46,6 +47,7 @@ from app.ui.quote_widget import QuoteList, ElidedLabel, WatchColumns, WatchHeade
 from app.ui.sector_dialog import PANEL_W as HEAT_PANEL_W, SectorHeatmapPanel
 from app.ui.settings_dialog import SettingsDialog
 from app.ui.signal_dialog import SignalStatsDialog
+from app.ui.recommend_dialog import RecommendDialog
 from app.ui.theme import apply_global_opacity, apply_theme, mono_font, ui_font
 from app.ui.ticker_bar import TickerBar
 from app.ui.taskbar_ticker import TaskbarTicker
@@ -206,6 +208,9 @@ class MainWindow(QMainWindow):
         self._detail_visible = True     # 分时面板显隐（与标题栏分时图按钮 / 配置 chart_panel 同步）
         self._quitting = False
         self._quotes_cache: dict[str, Quote] = {}
+        self._reco_cache: list[dict] = []
+        self._leading_cache: list[dict] = []
+        self._recommend_dialog = None
         self._cursor_widget = None
         self._cursor_restore = None
         self._status_level = "ok"
@@ -270,6 +275,23 @@ class MainWindow(QMainWindow):
         self._enable_mouse_tracking()
 
         self.feedback = FeedbackStore(feedback_path())
+        self.service_core = None       # P5：可选本地服务，默认不启动
+        self.service_server = None
+        # 产品统一入口：桌面端所有展示只走 ProductClient.product_view()
+        self.product_client = ProductClient(core=None)
+        if config.get("service_enabled", False):
+            try:
+                from app.service.core import ServiceCore
+                from app.service.http_server import ServiceConfig, start_server
+                self.service_core = ServiceCore(config, provider, self.feedback)
+                srv_cfg = ServiceConfig(
+                    port=int(config.get("service_port", 8765) or 8765),
+                    token=str(config.get("service_token", "") or ""),
+                )
+                self.service_server = start_server(self.service_core, srv_cfg)
+                self.product_client = ProductClient(core=self.service_core)
+            except Exception:
+                self.service_core = None
         self.signal_engine = SignalAlertEngine(provider, config, self.feedback)
         self.refresh = RefreshManager(provider, config, self.signal_engine)
         self.tray = TrayIcon(self)
@@ -393,8 +415,10 @@ class MainWindow(QMainWindow):
         self.btn_chart.clicked.connect(self.toggle_chart_panel)
         self.btn_sector = _tb("heatmap", "板块热力图（停靠右侧，可收起）", checkable=True)
         self.btn_sector.clicked.connect(self.toggle_sector)
-        self.btn_stats = _tb("stats", "算法提醒与成功率统计")
+        self.btn_stats = _tb("stats", "研究面板（默认关闭，需显式开启研究模式）")
         self.btn_stats.clicked.connect(self.open_signal_stats)
+        self.btn_recommend = _tb("alert", "推荐与领先预警看板")
+        self.btn_recommend.clicked.connect(self.open_recommend_panel)
         self.btn_settings = _tb("settings", "设置")
         self.btn_settings.clicked.connect(self.open_settings)
         self.btn_top = _tb("pin", "窗口置顶", checkable=True)
@@ -404,8 +428,8 @@ class MainWindow(QMainWindow):
         self.btn_max.clicked.connect(self._toggle_maximize)
         self.btn_close = _tb("close", "关闭到托盘", danger=True)
         self.btn_close.clicked.connect(self.hide)
-        self._tb_buttons = [self.btn_chart, self.btn_sector, self.btn_stats, self.btn_settings,
-                            self.btn_top, self.btn_max, self.btn_close]
+        self._tb_buttons = [self.btn_chart, self.btn_sector, self.btn_stats, self.btn_recommend,
+                            self.btn_settings, self.btn_top, self.btn_max, self.btn_close]
         for b in self._tb_buttons:
             tl.addWidget(b)
         shell_lay.addWidget(title)
@@ -1610,6 +1634,8 @@ class MainWindow(QMainWindow):
         bus().status_changed.connect(self._on_status)
         bus().alert_triggered.connect(self._on_alert_dialog)
         bus().signal_alert_triggered.connect(self._on_signal_alert)
+        bus().recommendations_updated.connect(self._on_recommendations)
+        bus().leading_signal_detected.connect(self._on_leading_signal)
         bus().rapid_alert_triggered.connect(self._on_rapid_alert)
         bus().request_open_chart.connect(self.open_chart)
         bus().config_changed.connect(self._on_config_changed)
@@ -1702,6 +1728,11 @@ class MainWindow(QMainWindow):
         self.quote_list.update_quotes(quotes)
         if self._chart_code in quotes:
             self._update_detail_header(self._chart_code)
+        if self.service_core is not None:
+            try:
+                self.service_core.push_quotes(quotes)
+            except Exception:
+                pass
 
     def _on_indices(self, quotes) -> None:
         self._quotes_cache.update(quotes)
@@ -1733,6 +1764,44 @@ class MainWindow(QMainWindow):
             f"算法{label} · {rec.name or rec.code}",
             f"{level} 现价 {rec.price:.2f} · 强度 {rec.score:.0f} · {rec.time}\n{rec.reason}",
         )
+        if self.service_core is not None:
+            try:
+                self.service_core.push_notification(
+                    "algo", f"算法{label} · {rec.name or rec.code}",
+                    f"{rec.reason}（{rec.time}）", silent=True,
+                )
+            except Exception:
+                pass
+
+    def _on_recommendations(self, items) -> None:
+        """研究模式信号：产品路径不再消费，仅记录 deprecated warning。"""
+        from app.service.product_contract import deprecated
+        deprecated("MainWindow._on_recommendations")
+        if isinstance(items, list):
+            self._reco_cache = list(items)[-20:]
+            if self.service_core is not None:
+                try:
+                    self.service_core.push_recommendations(items)
+                except Exception:
+                    pass
+            dlg = getattr(self, "_recommend_dialog", None)
+            if dlg is not None:
+                dlg.on_recommendations(items)
+
+    def _on_leading_signal(self, items) -> None:
+        """研究模式信号：产品路径不再消费，仅记录 deprecated warning。"""
+        from app.service.product_contract import deprecated
+        deprecated("MainWindow._on_leading_signal")
+        if isinstance(items, list):
+            self._leading_cache = list(items)[-20:]
+            if self.service_core is not None:
+                try:
+                    self.service_core.push_leading(items)
+                except Exception:
+                    pass
+            dlg = getattr(self, "_recommend_dialog", None)
+            if dlg is not None:
+                dlg.on_leading(items)
 
     def _on_rapid_alert(self, alert) -> None:
         """自选股 5 分钟异动提醒（默认 5 分钟涨跌 ≥3%）。"""
@@ -1940,7 +2009,40 @@ class MainWindow(QMainWindow):
         self._present_modeless_dialog(
             "_settings_dialog", lambda parent: SettingsDialog(self.config, parent))
 
+    def open_recommend_panel(self) -> None:
+        """非模态推荐看板：复用现有 Modal 体系，不触碰三栏布局与三模式。"""
+        try:
+            if self._recommend_dialog is None:
+                self._recommend_dialog = RecommendDialog(self, product_client=self.product_client)
+            dlg = self._recommend_dialog
+            dlg.on_recommendations(self._reco_cache)
+            dlg.on_leading(self._leading_cache)
+            try:
+                stats = self.feedback.stats()
+            except Exception:
+                stats = {}
+            learners = {}
+            engine = getattr(self, "signal_engine", None)
+            if engine is not None:
+                for direction, learner in (getattr(engine, "_learners", {}) or {}).items():
+                    try:
+                        learners[direction] = learner.report()
+                    except Exception:
+                        continue
+            dlg.set_state(stats, learners)
+            dlg.show()
+            dlg.raise_()
+        except Exception:
+            pass
+
     def open_signal_stats(self) -> None:
+        """研究面板：默认关闭，需显式开启研究模式才显示旧统计字段。"""
+        if not self.config.get("research_mode_enabled", False):
+            self.tray.notify(
+                "研究模式未开启",
+                "研究面板默认关闭；产品定位为仓位纪律与风控助手。如需查看历史研究统计，请在配置文件中显式开启 research_mode_enabled。",
+            )
+            return
         self._present_modeless_dialog(
             "_signal_dialog", lambda parent: SignalStatsDialog(self.feedback, self.config, parent))
 
@@ -2166,6 +2268,11 @@ class MainWindow(QMainWindow):
             pass
         try:
             self._save_watch_width()
+        except Exception:
+            pass
+        try:
+            if self.service_server is not None:
+                self.service_server.shutdown()
         except Exception:
             pass
         try:

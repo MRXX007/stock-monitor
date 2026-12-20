@@ -11,6 +11,8 @@ class SignalBus(QObject):
     status_changed = Signal(str, str)    # level, message  (ok/warn/error)
     alert_triggered = Signal(object)     # AlertEvent（涨跌阈值预警）
     signal_alert_triggered = Signal(object)  # DecisionRecord（算法买卖点提醒）
+    recommendations_updated = Signal(list)    # v3：横截面推荐 Top-N（dict 列表）
+    leading_signal_detected = Signal(list)    # v4：领先预警 watch/trigger（dict 列表）
     rapid_alert_triggered = Signal(object)   # RapidAlert（自选股 5 分钟异动提醒）
     feedback_updated = Signal()          # 决策结果/优化记录更新
     request_open_chart = Signal(str)     # code

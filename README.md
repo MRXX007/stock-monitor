@@ -11,8 +11,14 @@
 - **三模式共存**：窗口模式、悬浮模式、任务栏滚动模式可同时勾选；托盘单击按规则显隐面板，学习模式快捷键统一显隐所有已勾选模式。
 - **行情面板**：自选股列表、指数栏、分时图、日 K（滚轮缩放/拖动）、板块热力图、底部要闻滚动条。
 - **数据层**：东方财富 / 腾讯 / 同花顺 / 新浪多源热备与测速切换；分时均价使用官方累计均价，异常时按成交额/量重建 VWAP。
-- **智能算法 v2**：趋势（EMA12/26/60 + ADX 代理）、位置（日内高低区间）、波动率（ATR）、12 因子共振、最小确认因子数、动态止盈止损、反馈闭环（IC/IR + 近期胜率）自动优化权重与阈值。
-- **交互**：长按拖动排序、分组独立增删、同股多组、右键录入/移除任务栏滚动股票、非模态设置/统计窗口、全局透明度。
+- **智能算法 v4**：在 v3 的可解释推荐之上新增**领先预警层**——用价格加速度、放量滞涨、分钟上影线等先于价格转向的特征，在 watch（提前观察）/ trigger（较强领先）两级发布，且价格已跌下来后不再补报顶部风险；确认信号仍保留但确认根数、平滑与间隔均已下调以减少滞后。v3 的交易分钟评估、相对基准收益、真实 IC/IR 与版本化影子策略全部保留。
+- **v5 在线学习闭环**：对全部自选股（不依赖提醒开关）采集领先特征样本，写入本地 `samples.db`（保留 90 天）；跟踪 10 个交易分钟后用真实后续价格打标；每 5 分钟做一次增量学习（SGD），样本外 AUC / 准确率退化时自动回滚到历史最佳或禁用模型。这样系统能随运行积累更新，但**不能保证胜率单调上升**。
+- **重要说明**：真实数据实测样本外 AUC 低于 0.52，模型默认禁用，领先信号由规则分驱动；端到端模拟中的高 AUC 来自人工构造的可学规律，不代表真实市场。不承诺胜率或收益。
+- **电脑端整合**：标题栏「推荐与领先预警」看板集中展示横截面 Top-N 推荐、贴近高低点的 watch/trigger 预警与在线学习状态；统计面板新增真实 IC/IR、分位单调性与回滚提示。原有三模式、自选分组、分时/日 K、热力图、要闻、阈值与异动提醒、托盘与快捷键全部保留。
+- **分场景多因子框架**：四大类因子底座（趋势动量/资金流/估值分位代理/情绪波动）、按场景夏普动态权重的打分器（输出 -100~+100 连续分与分档仓位）、独立风控护栏（一票否决）；含成本回测报告年化/夏普/卡玛/回撤/换手/分市场状态。真实数据实测该框架仍无稳定正 alpha（见 DEVELOPMENT_LOG 第 62 轮）。
+- **算法体检与纪律引擎**：内置回测/诊断模块，用真实历史数据检验信号的 IC、胜率、盈亏比、期望与最大回撤（实测信号预测力弱，见 DEVELOPMENT_LOG 第 61 轮）；新增纪律引擎，用固定风险预算法、追高拦截、冷静期、连亏熔断、每日交易上限等规则，帮助克服追涨杀跌等常见错误。**信号与规则仅供参考，不构成投资建议**。
+- **本地 API 服务（P5）**：可选开启，把行情/推荐/领先预警/反馈/策略版本封装为版本化 REST 接口，桌面端与手机端共用同一份算法结果；带 token 鉴权与限流，仅绑定本机。新增 `/v1/discipline` 查询纪律状态。
+- **交互**：长按拖动排序、分组独立增删、同股多组、右键录入/移除任务栏滚动股票、非模态设置/统计/推荐窗口、全局透明度。
 
 ## 界面预览
 
@@ -33,6 +39,11 @@
 ## 快速开始
 
 环境：Windows 10/11，Python 3.9+。
+
+**Qt 绑定说明**：`app/qt_compat.py` 按优先级依次支持 **PySide6 → PyQt5 → PyQt6**。
+- 长期优先 **PySide6**（`requirements.txt` 声明，LGPL，PyInstaller 打包配置按此验证）。
+- **PyQt6 为当前开发/验收环境适配**（本机已装 PyQt6 6.12.1，通过枚举别名补丁兼容）。
+- 三者 API 有差异（信号/枚举作用域/资源模块位置），如更换绑定请先跑 `QT_QPA_PLATFORM=offscreen python tools/ui_smoke.py` 与 `python -m unittest tests.test_qt_compat`。
 
 ```bash
 pip install -r requirements.txt
@@ -63,10 +74,12 @@ python -m PyInstaller build.spec --clean --noconfirm
 ```
 main.py                 程序入口
 app/
-  core/                 配置、主题、数据模型、总线、快捷键
+  core/                 配置、主题、数据模型、总线、快捷键、交易日历、策略版本
   data/                 行情数据源与多源热备
-  quant/                买卖点算法、预警引擎、反馈优化
+  quant/                买卖点算法、领先预警、样本库、增量学习、在线模型、推荐排序、解释、校准、度量、反馈优化、预警引擎
   ui/                   主窗口、图表、悬浮面板、任务栏滚动条、托盘
+tests/                  算法层回归测试（标准库 unittest）
+tools/profile_cli.py    策略版本启用 / 回滚命令行工具
 build.spec              PyInstaller 单目录打包配置
 config.example.json     示例配置（复制为 config.json 后使用）
 docs/DEVELOPMENT_LOG.md 开发迭代记录
@@ -76,7 +89,13 @@ docs/DEVELOPMENT_LOG.md 开发迭代记录
 
 - `config.json` 为本地运行配置，含个人自选股/预警，已在 `.gitignore` 中排除。
 - 首次运行请复制 `config.example.json` 为 `config.json`。
-- 量化参数位于 `quant` 段：`min_factors`（最少确认因子数）、`regime_filter`（趋势过滤）、`buy_threshold`/`sell_threshold`、`weights`、`take_profit_pct`/`stop_loss_pct` 等。
+- 量化参数位于 `quant` 段：`min_factors`（最少独立因子族数）、`regime_filter`（趋势过滤）、`buy_threshold`/`sell_threshold`、`weights`、`take_profit_pct`/`stop_loss_pct` 等。
+- v3 新增：`benchmark`（相对收益基准，默认沪深300）、`market_gate`（弱市买入降权）、`score_ema_alpha`（分数平滑）、`holidays`（交易日历节假日）、`min_amount`/`limit_pct`/`max_recommendations`（推荐过滤与排序）、`apply_optimization_to_config`（默认 false，优化不改写用户配置）。
+- 自动优化产物写入 `strategy_profile.json`，默认处于影子状态；用 `python tools/profile_cli.py list` 查看，`activate` 启用，`rollback` 回到基线。
+- v4 新增 `leading_enabled`（领先预警总开关）；`confirm_bars=1`、`score_ema_alpha=0.75`、`min_gap_minutes=4` 用于降低确认信号滞后。领先预警经 `leading_signal_detected` 总线事件发布，不生成交易指令。
+- v5 新增 `sample_enabled` / `sample_threshold` / `sample_interval_minutes` / `outcome_horizon_minutes` / `outcome_target_pct` / `learn_enabled`。数据文件 `samples.db`、`learner_up_risk.json`、`learner_down_risk.json` 均保存在 EXE 同目录，删除即清空学习状态。
+- P5 服务：`service_enabled` / `service_port` / `service_token`。独立启动：`python tools/serve.py --port 8765 --token 你的密钥`；也可在桌面端开启随应用启动。接口：`/health`（免鉴权）、`/v1/state`、`/v1/quotes`、`/v1/recommendations`、`/v1/leading`、`/v1/feedback`、`/v1/profile`、`/v1/notifications`（静默提醒队列）。鉴权头 `X-Auth-Token`，默认仅绑定 127.0.0.1。
+- 回归验证：`python -m unittest discover -s tests -v`（无需安装 pytest）。
 - 东财搜索接口公开 token 可通过环境变量 `EASTMONEY_SEARCH_TOKEN` 覆盖。
 
 ## 数据源与时效

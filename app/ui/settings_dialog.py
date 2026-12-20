@@ -67,6 +67,15 @@ class SettingsDialog(Modal):
         quant = config.get("quant", {}) or {}
         self.spin_min_factors = NumberInput(int(quant.get("min_factors", 2) or 2), 1, 4)
         self.chk_regime = Switch(bool(quant.get("regime_filter", True)))
+        self.chk_leading = Switch(bool(quant.get("leading_enabled", True)))
+        self.chk_learn = Switch(bool(quant.get("learn_enabled", True)))
+        # 仓位纪律参数（默认风险偏好，非统计优化参数）
+        risk = config.get("risk", {}) or {}
+        self.spin_cooldown = NumberInput(int(risk.get("cooldown_minutes", 30) or 30), 0, 240)
+        self.spin_min_hold = NumberInput(int(risk.get("min_holding_bars", 5) or 5), 1, 60)
+        self.spin_max_pos = NumberInput(int(risk.get("max_position_pct", 20) or 20), 1, 100)
+        self.spin_chase = NumberInput(float(risk.get("avoid_chase_pct", 3.0) or 3.0), 0.5, 20.0)
+        self.spin_trade_freq = NumberInput(int(risk.get("max_trades_per_day", 3) or 3), 1, 20)
         self.spin_max_idx = NumberInput(
             config.max_indices() if hasattr(config, "max_indices") else 6, 1, 10)
 
@@ -109,7 +118,21 @@ class SettingsDialog(Modal):
         l2.addWidget(self._row("行情数据源", self.cmb_source, 280))
         l2.addWidget(self._row("算法最小确认因子", self.spin_min_factors, 120))
         l2.addWidget(self._row_switch("趋势过滤（逆势信号降权）", self.chk_regime))
+        l2.addWidget(self._row_switch("领先预警（贴近高低点提示）", self.chk_leading))
+        l2.addWidget(self._row_switch("在线学习（本地样本积累）", self.chk_learn))
         col.addWidget(g2)
+
+        # 分组：仓位纪律（默认风险偏好，非统计优化参数）
+        g_disc, l_disc = self._group("仓位纪律（默认风险偏好，非统计优化参数）")
+        note = QLabel("以下为个人风险偏好设置，不是统计优化参数；不保证改善结果。")
+        note.setObjectName("subInfo")
+        l_disc.addWidget(note)
+        l_disc.addWidget(self._row("冷静期（分钟）", self.spin_cooldown, 120))
+        l_disc.addWidget(self._row("最小持有（bar）", self.spin_min_hold, 120))
+        l_disc.addWidget(self._row("单票仓位上限（%）", self.spin_max_pos, 120))
+        l_disc.addWidget(self._row("追高拦截阈值（%）", self.spin_chase, 120))
+        l_disc.addWidget(self._row("每日调仓上限（次）", self.spin_trade_freq, 120))
+        col.addWidget(g_disc)
 
         # 分组 3：窗口快捷键（仅保留一个全局快捷键，对三种模式均生效）
         g3, l3 = self._group("全局快捷键")
@@ -291,7 +314,17 @@ class SettingsDialog(Modal):
         quant = dict(self.config.get("quant", {}) or {})
         quant["min_factors"] = int(self.spin_min_factors.value())
         quant["regime_filter"] = bool(self.chk_regime.isChecked())
+        quant["leading_enabled"] = bool(self.chk_leading.isChecked())
+        quant["learn_enabled"] = bool(self.chk_learn.isChecked())
         self.config.set("quant", quant)
+        # 仓位纪律参数（风险偏好，非统计优化）
+        risk = dict(self.config.get("risk", {}) or {})
+        risk["cooldown_minutes"] = int(self.spin_cooldown.value())
+        risk["min_holding_bars"] = int(self.spin_min_hold.value())
+        risk["max_position_pct"] = float(self.spin_max_pos.value())
+        risk["avoid_chase_pct"] = float(self.spin_chase.value())
+        risk["max_trades_per_day"] = int(self.spin_trade_freq.value())
+        self.config.set("risk", risk)
         self.config.set("max_indices", self.spin_max_idx.value())
         self.config.set("hotkeys", {
             "enabled": self.chk_hotkey.isChecked(),
