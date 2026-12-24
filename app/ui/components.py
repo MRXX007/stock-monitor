@@ -89,6 +89,27 @@ class Modal(QDialog):
             self.setGraphicsEffect(eff)
         except Exception:
             pass
+        # 右上角传统关闭按钮（×）：所有 Modal 子类统一拥有，置于内容之上
+        try:
+            self._close_btn = QPushButton("×", self)
+            self._close_btn.setObjectName("modalClose")
+            self._close_btn.setCursor(Qt.PointingHandCursor)
+            self._close_btn.setToolTip("关闭")
+            self._close_btn.setFixedSize(30, 30)
+            self._close_btn.clicked.connect(self.reject)
+            self._close_btn.raise_()
+        except Exception:
+            self._close_btn = None
+
+    def resizeEvent(self, event):
+        # X 按钮始终贴在右上角（圆角内缩）
+        try:
+            btn = getattr(self, "_close_btn", None)
+            if btn is not None:
+                btn.move(self.width() - 42, 10)
+        except Exception:
+            pass
+        super().resizeEvent(event)
 
     def paintEvent(self, event):
         """磨砂玻璃外壳：Qt 无跨平台 backdrop blur，使用半透明渐变 + 白边 + 顶部内高光模拟。"""
@@ -160,6 +181,10 @@ class Modal(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
+        btn = getattr(self, "_close_btn", None)
+        if btn is not None:
+            btn.move(self.width() - 42, 10)
+            btn.raise_()
         self.setWindowOpacity(window_opacity())
         self.raise_()
         self.activateWindow()
@@ -482,17 +507,27 @@ class PriceDisplay(QLabel):
             self.setFixedWidth(int(width))
         self.setProperty("libraNumeric", True)
         self._token_color = tokens()["flat"]
+        self._applied_ss = ""
+
+    def _apply_color(self, color: str) -> None:
+        """颜色未变不重设样式表，避免每 tick 触发 Qt polish。"""
+        ss = f"color:{color};"
+        if ss != self._applied_ss:
+            self._applied_ss = ss
+            self.setStyleSheet(ss)
 
     def set_value(self, text: str, color: str = "") -> None:
         """color 必须为令牌颜色（quote_color / tokens() 返回）。"""
-        self.setText(str(text))
+        s = str(text)
+        if self.text() != s:
+            self.setText(s)
         if color:
             self._token_color = color
-        self.setStyleSheet(f"color:{self._token_color};")
+        self._apply_color(self._token_color)
 
     def set_token_color(self, color: str) -> None:
         self._token_color = color
-        self.setStyleSheet(f"color:{color};")
+        self._apply_color(color)
 
 
 class EmptyState(QFrame):

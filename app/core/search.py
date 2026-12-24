@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.core.global_symbols import GLOBAL_SYMBOL_CATALOG
 from app.core.indices import search_indices
 from app.data.eastmoney import EastmoneyProvider
 
@@ -35,10 +36,25 @@ def search_all(keyword: str, limit: int = 12) -> list[SearchResult]:
             seen_code.add(info.code)
             seen_name_type.add((info.name, "指数"))
 
-    # 2) 在线搜索
+    # 2) 本地全球标的目录（美股 / 全球指数 / 期货）：美股个股归股票，其余归指数
+    kwl = kw.lower()
+    for sym in GLOBAL_SYMBOL_CATALOG:
+        skw = sym.code.lower()
+        if (kwl in sym.name.lower() or kwl in skw
+                or kwl in skw.split("_", 1)[-1] or sym.name.lower() in kwl):
+            typ = "股票" if sym.market == "美股" else "指数"
+            if sym.code in seen_code or (sym.name, typ) in seen_name_type:
+                continue
+            results.append(SearchResult(sym.code, sym.name, typ))
+            seen_code.add(sym.code)
+            seen_name_type.add((sym.name, typ))
+
+    # 3) 在线搜索
     try:
         for item in EastmoneyProvider().search(kw, limit=limit):
             code, name, typ = item["code"], item["name"], item["type"]
+            if typ == "板块":
+                typ = "指数"
             # 名称含明确指数关键词的，强制归类为指数（修正在线类型误判）
             if any(k in name for k in ("指数", "沪深300", "中证500", "中证1000", "上证50", "科创50", "创业板指")) \
                     and typ == "股票":

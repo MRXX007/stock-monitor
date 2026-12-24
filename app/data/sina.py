@@ -76,6 +76,11 @@ class SinaProvider(DataProvider):
                 return 0.0
         price = g(3)
         prev = g(2)
+        # 盘前/停牌时新浪会返回 现价=0 且昨收>0，直接相减会算出 -100% 假跌幅；
+        # 判为无效快照，让聚合层回退到有效的最近收盘价。
+        if price <= 0 or prev <= 0:
+            return Quote(code=code, name=str(f[0]) if f else "", status="error",
+                         message="盘前/停牌无有效现价")
         change = price - prev
         pct = (change / prev * 100) if prev else 0.0
         t = (f[31] if len(f) > 31 else "") or datetime.now().strftime("%H:%M:%S")
@@ -94,7 +99,10 @@ class SinaProvider(DataProvider):
         price = g(1)     # 当前点数
         change = g(2)    # 涨跌额
         pct = g(3)       # 涨跌幅
-        prev = round(price - change, 2) if price else 0.0
+        if price <= 0:
+            return Quote(code=code, name=str(f[0]) if f else "", status="error",
+                         message="盘前/停牌无有效点位")
+        prev = round(price - change, 2)
         return Quote(code=code, name=str(f[0]), price=price, prev_close=prev,
                      change=change, change_pct=pct, volume=g(4), amount=g(5),
                      decimals=2, time=datetime.now().strftime("%H:%M:%S"), status="ok")

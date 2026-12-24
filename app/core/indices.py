@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.core.global_symbols import global_name as _global_name
+
 
 @dataclass(frozen=True)
 class IndexInfo:
@@ -53,9 +55,12 @@ INDEX_BY_CODE: dict[str, IndexInfo] = {i.code: i for i in INDEX_CATALOG}
 
 
 def index_name(code: str) -> str:
-    """取指数显示名称，未收录时返回代码本身。"""
+    """取指数显示名称：A股指数目录 -> 全球标的目录 -> 代码本身。"""
     info = INDEX_BY_CODE.get(code)
-    return info.name if info else code
+    if info:
+        return info.name
+    gname = _global_name(code)
+    return gname if gname else code
 
 
 def search_indices(keyword: str) -> list[IndexInfo]:

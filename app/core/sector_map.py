@@ -144,6 +144,17 @@ _NAME_RULES = [
 def sector_of(code: str, name: str = "") -> Tuple[str, str]:
     """返回 (缩略图短标签, 板块全称)。未知时按市场/代码前缀兜底。"""
     c = str(code or "").strip().upper()
+    if c.startswith(("BK.", "ZS.")):
+        return ("板块", "板块指数")
+    if c.startswith(("SH.", "SZ.")) and c.split(".", 1)[1].isdigit():
+        return ("大盘", "大盘指数")
+    # 全球标的（新浪 gb_/int_/hf_ 前缀）
+    if c.startswith("GB_"):
+        return ("美股", "全球市场·美股")
+    if c.startswith("INT_"):
+        return ("指数", "全球市场·指数")
+    if c.startswith("HF_"):
+        return ("期货", "全球市场·期货")
     hit = STOCK_SECTORS.get(c)
     if hit and hit[0]:
         return hit

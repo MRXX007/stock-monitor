@@ -7,6 +7,11 @@ import uuid
 from copy import deepcopy
 from typing import Any, Dict
 
+from app.core.global_symbols import (
+    global_code_by_name, is_global_code, is_sector_code, normalize_global_code,
+)
+from app.core.indices import INDEX_BY_CODE
+
 APP_NAME = "StockMonitor"
 MAX_WATCHLIST = 30            # 自选股上限
 
@@ -182,10 +187,27 @@ DEFAULT_CONFIG: Dict[str, Any] = {
 
 
 class Config:
+    # 这些键在新版曾被误放进 quant 子段，但所有消费方都用顶层 config.get 读取。
+    # 构造时提升到顶层，保证默认值与用户覆盖都能被正确读到（兼容旧配置）。
+    _PROMOTE_FROM_QUANT = (
+        "research_mode_enabled", "research_fixed_params",
+        "service_enabled", "service_port", "service_token",
+    )
+
     def __init__(self, path: str | None = None):
         self.path = path or config_path()
         self.data = deepcopy(DEFAULT_CONFIG)
         self.load()
+        self._promote_quant_keys()
+
+    def _promote_quant_keys(self) -> None:
+        quant = self.data.get("quant")
+        if not isinstance(quant, dict):
+            return
+        for key in self._PROMOTE_FROM_QUANT:
+            # 顶层缺失时才从 quant 提升；顶层已有值（用户配置/设置页写入）优先
+            if key not in self.data and key in quant:
+                self.data[key] = quant[key]
 
     def load(self) -> None:
         if os.path.exists(self.path):
@@ -282,7 +304,7 @@ class Config:
         """加入全局股票池；to_all=True 时同时加入“自选”分组成员。"""
         code = normalize_code(code)
         if not code:
-            return False, "代码格式无效，示例：600519 / 600519.SH / sh600519"
+            return False, "代码格式无效，示例：600519 / sh.000001 / bk.1036 / int_hangseng / gb_aapl"
         wl = self.data.setdefault("watchlist", [])
         all_codes = self.data.setdefault("watch_all_codes", [])
         if code in wl:
@@ -566,7 +588,7 @@ class Config:
     # ---- 指数 ----
     def max_indices(self) -> int:
         try:
-            return max(1, min(10, int(self.data.get("max_indices", 10))))
+            return max(1, min(20, int(self.data.get("max_indices", 10))))
         except (TypeError, ValueError):
             return 10
 
@@ -576,7 +598,7 @@ class Config:
     def add_index(self, code: str) -> tuple[bool, str]:
         code = normalize_index(code)
         if not code:
-            return False, "指数代码格式无效，示例：sh.000688 / 000300"
+            return False, "指数代码格式无效，示例：sh.000688 / 000300 / int_hangseng / hf_GC"
         idxs = self.data.setdefault("indices", [])
         if code in idxs:
             return False, "该指数已存在"
@@ -630,35 +652,58 @@ class Config:
         self.save()
 
 
+def _index_code_by_name(raw: str) -> str:
+    """按中文名称/简称精确匹配 A 股大盘指数（上证指数 / 沪深300 …）。"""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    for info in INDEX_BY_CODE.values():
+        if s == info.name or s == info.short:
+            return info.code
+    return ""
+
+
 def normalize_code(raw: str) -> str:
-    """把用户输入归一化为 600519.SH 形式。"""
+    """把用户输入归一化为自选代码：A股 600519.SH / 大盘 sh.000001 /
+    板块 bk.1036 / 全球 int_* / 美股 gb_* / 期货 hf_*。"""
     s = (raw or "").strip().lower().replace(" ", "")
     if not s:
         return ""
+    if is_global_code(s) or is_sector_code(s):
+        return normalize_global_code(s)
+    if "." in s:
+        m, c = s.split(".", 1)
+        if m in ("sh", "sz") and c.isdigit():
+            return m + "." + c
+        if c.isdigit() and m in ("sh", "sz"):
+            return c + "." + m.upper()
     if s.startswith("sh") and "." not in s and s[2:].isdigit():
         return s[2:] + ".SH"
     if s.startswith("sz") and "." not in s and s[2:].isdigit():
         return s[2:] + ".SZ"
-    if "." in s:
-        code, market = s.split(".", 1)
-        if code.isdigit() and market in ("sh", "sz"):
-            return code + "." + market.upper()
     if s.isdigit() and len(s) == 6:
         if s.startswith(("5", "6", "9")):
             return s + ".SH"
         return s + ".SZ"
-    return ""
+    # 纯字母裸代码按美股处理（AAPL -> gb_aapl）；与数字 A 股代码无歧义
+    if s.isalpha() and s.isascii():
+        return "gb_" + s
+    # 中文名称精确匹配：全球/板块 -> A 股大盘指数
+    return global_code_by_name(raw) or _index_code_by_name(raw)
 
 
 def normalize_index(raw: str) -> str:
-    """归一化为 sh.000001 形式。"""
+    """归一化为 sh.000001 形式；板块 bk.1036 / 全球指数 int_* / 期货 hf_* 直接通过。"""
     s = (raw or "").strip().lower().replace(" ", "")
     if not s:
         return ""
+    if is_global_code(s) or is_sector_code(s):
+        return normalize_global_code(s)
     if "." in s:
         m, c = s.split(".", 1)
         if m in ("sh", "sz") and c.isdigit():
             return m + "." + c
     if s.isdigit() and len(s) == 6:
         return "sh." + s if s.startswith(("000", "5")) else "sz." + s
-    return ""
+    # 中文名称精确匹配全球指数 / 板块 / 大盘指数
+    return global_code_by_name(raw) or _index_code_by_name(raw)

@@ -76,17 +76,21 @@ class ChartTooltip(QLabel):
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setMouseTracking(False)
         t = tokens()
+        self.setWordWrap(True)
+        self.setMaximumWidth(360)
+        # 字高由 18px 减小约 20% 至 14px，自动换行；多行时 Qt 按内容撑高
         self.setStyleSheet(
             f"QLabel {{ background: {t['surface_1']}; color: {t['foreground']}; "
             f"border: 1px solid {t['border']}; border-radius: 6px; "
-            f"padding: 6px 9px; font-family: {MONO_STACK}; font-size: 9px; }}"
+            f"padding: 10px 14px; font-family: {MONO_STACK}; font-size: 14px; }}"
         )
         self.setWindowOpacity(window_opacity())
         self.hide()
 
     def apply_global_opacity(self, value: float) -> None:
-        if self.isVisible():
-            self.setWindowOpacity(value)
+        # 隐藏时也要更新：tooltip 常在启动时/拖动滑块时尚未显示，
+        # 若只在 isVisible() 时设置，会停留在旧的不透明度，show_for 之前看起来像"锁定"。
+        self.setWindowOpacity(value)
 
     def show_for(self, text: str, gp) -> None:
         self.setText(str(text))
@@ -165,18 +169,55 @@ class MinuteChart(QWidget):
                 data.prev_close = self.prev_close_map.get(code, 0.0)
         except (TypeError, ValueError):
             pass
-        # 最后防线：均价数量级异常时用 价格×成交量 的累计 VWAP 近似重建，
-        # 不能回退到 price，否则均价线与价格线重合、看起来像均线消失。
+        # 最后防线：均价数量级异常、或"均价被现价填充"时用真实成交额重建 VWAP。
+        # 科创板等个股接口有时把 f58 直接填成现价，导致均价线与价格线完全重合；
+        # 这类错误数量级正常，只有靠"均价≈现价 且 真实VWAP明显不同"来识别。
         if self.mode == "minute" and data is not None:
-            cum_pv = cum_vol = 0.0
-            for pt in (getattr(data, "points", None) or []):
+            pts = list(getattr(data, "points", None) or [])
+            cum_pv = cum_vol = cum_amt = 0.0
+            vwaps: List[float] = []
+            for pt in pts:
                 try:
+                    price = float(pt.price)
                     vol = max(0.0, float(pt.volume or 0.0))
-                    cum_pv += float(pt.price) * vol
+                    amt = max(0.0, float(getattr(pt, "amount", 0.0) or 0.0))
                     cum_vol += vol
-                    vwap = (cum_pv / cum_vol) if cum_vol > 0 else float(pt.price)
-                    if not (pt.price * 0.5 <= pt.avg <= pt.price * 2.0):
-                        pt.avg = vwap
+                    cum_amt += amt
+                    hi = float(getattr(pt, "high", 0.0) or 0.0) or price
+                    lo = float(getattr(pt, "low", 0.0) or 0.0) or price
+                    cum_pv += ((hi + lo + price) / 3.0) * vol
+                    if cum_vol > 0 and cum_amt > 0:
+                        vwap = cum_amt / (cum_vol * 100.0)
+                    elif cum_vol > 0:
+                        vwap = cum_pv / cum_vol
+                    else:
+                        vwap = price
+                    vwaps.append(vwap)
+                except (TypeError, ValueError):
+                    vwaps.append(float(pt.price) if pt else 0.0)
+            # 判定整体"均价被现价填充"：多数点 avg≈price 且真实VWAP 与价格有明显差异
+            same_count = 0
+            valid = 0
+            for pt, vwap in zip(pts, vwaps):
+                try:
+                    price = float(pt.price)
+                    if price <= 0:
+                        continue
+                    valid += 1
+                    if abs(float(pt.avg) - price) < 0.01:
+                        same_count += 1
+                except (TypeError, ValueError):
+                    continue
+            filled = (valid >= 10 and same_count / valid >= 0.8
+                      and any(v > 0 and abs(v - float(p.price)) / max(p.price, 0.01) > 0.002
+                              for p, v in zip(pts, vwaps)))
+            for pt, vwap in zip(pts, vwaps):
+                try:
+                    price = float(pt.price)
+                    avg = float(pt.avg)
+                    bad_scale = avg <= 0 or not (price * 0.5 <= avg <= price * 2.0)
+                    if bad_scale or filled:
+                        pt.avg = vwap if (vwap > 0 and price * 0.5 <= vwap <= price * 2.0) else avg
                 except (TypeError, ValueError):
                     pt.avg = float(pt.price)
         self.data = data
@@ -643,14 +684,31 @@ class MinuteChart(QWidget):
                 start, _count = self._k_window()
                 prev = (self.data.klines[idx - 1].close if idx > start else k.open)
                 pct = ((k.close / prev - 1.0) * 100.0) if prev else 0.0
-                tip = f"{k.date}  收 {k.close:.2f}  涨跌幅 {pct:+.2f}%"
+                # 量能（手）与成交额（元/万元/亿元自适应），随 K 线悬浮展示
+                vol = float(getattr(k, "volume", 0.0) or 0.0)
+                amt = float(getattr(k, "amount", 0.0) or 0.0)
+                if amt >= 1e8:
+                    amt_txt = f"{amt / 1e8:.2f}亿"
+                elif amt >= 1e4:
+                    amt_txt = f"{amt / 1e4:.2f}万"
+                else:
+                    amt_txt = f"{amt:.0f}"
+                vol_txt = f"{vol / 1e4:.2f}万手" if vol >= 1e4 else f"{vol:.0f}手"
+                tip = (f"{k.date}\n"
+                       f"收盘 {k.close:.2f}   涨跌幅 {pct:+.2f}%\n"
+                       f"开盘 {k.open:.2f}   最高 {k.high:.2f}   最低 {k.low:.2f}\n"
+                       f"量能 {vol_txt}   成交额 {amt_txt}元")
             elif self.mode == "minute" and 0 <= idx < len(self._plot_vis):
                 orig_i, pt, _x = self._plot_vis[idx]
                 base = float(getattr(self.data, "prev_close", 0.0) or 0.0)
                 if base <= 0 and self.data.points:
                     base = float(self.data.points[0].price or 0.0)
                 pct = ((pt.price / base - 1.0) * 100.0) if base else 0.0
-                tip = f"{pt.time}  价格 {pt.price:.2f}  均价 {pt.avg:.2f}  涨跌幅 {pct:+.2f}%"
+                # 每个字段单独一行，避免大字号自动换行时标签与数值错位
+                tip = (f"{pt.time}\n"
+                       f"价格 {pt.price:.2f}\n"
+                       f"均价 {pt.avg:.2f}\n"
+                       f"涨跌幅 {pct:+.2f}%")
                 for sig in self.signals:
                     if abs(sig.index - orig_i) <= 1:
                         tip += "\n" + sig.reason

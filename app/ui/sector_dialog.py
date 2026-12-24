@@ -424,6 +424,16 @@ class SectorHeatmap(QWidget):
         if not self.isVisible():
             self._hide_tip()
             return
+        # 所在窗口被其他软件覆盖/失活时绝不弹悬浮文字：
+        # 顶层 ToolTip 没有父窗层级约束，会在别的软件窗口上方穿透显示。
+        win = self.window()
+        try:
+            if not win.isActiveWindow():
+                if self._tip.isVisible():
+                    self._hide_tip()
+                return
+        except Exception:
+            pass
         gp = QCursor.pos()
         local = self.mapFromGlobal(gp)
         hit = self._tile_at(local)
@@ -590,16 +600,17 @@ class SectorHeatmapPanel(QFrame):
         title = QLabel("板块热力图")
         title.setObjectName("secTitle")
         title.setFont(ui_font(9, bold=True))
+        self._title_lbl = title
         hl.addWidget(title)
         hl.addStretch(1)
         self.kind_group = RadioGroup(
-            options=[("industry", "行业"), ("concept", "概念")],
+            options=[("industry", "行业"), ("concept", "概念"), ("us", "美股")],
             value="industry", on_changed=self._on_kind_changed,
             variant="heatTab", spacing=SPACE["1"], height=26,
         )
         for _v, btn in self.kind_group._buttons.items():
             btn.setFixedHeight(26)
-            btn.setMinimumWidth(44)
+            btn.setMinimumWidth(38)
         hl.addWidget(self.kind_group)
         self.btn_close = Button("", variant="icon", parent=bar)
         self.btn_close.setFixedSize(24, 24)
@@ -729,6 +740,10 @@ class SectorHeatmapPanel(QFrame):
 
     def _on_kind_changed(self, value) -> None:
         self._kind = str(value or "industry")
+        try:
+            self._title_lbl.setText("美股概念板块热力图" if self._kind == "us" else "板块热力图")
+        except Exception:
+            pass
         self.refresh()
 
     def refresh(self) -> None:
@@ -789,7 +804,3 @@ class SectorHeatmapPanel(QFrame):
         self._busy = False
         self.closed.emit()
         super().closeEvent(event)
-
-
-# 兼容旧导入名
-SectorDialog = SectorHeatmapPanel

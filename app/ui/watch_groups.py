@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 from app.core.config import Config
 from app.core.theme import SPACE, tokens
@@ -36,11 +36,55 @@ class AppMenu(QMenu):
     def set_opacity(self, value) -> None:
         self._fixed_opacity = value
 
-    def showEvent(self, event):
-        super().showEvent(event)
+    def addMenu(self, *args, **kwargs):
+        """重写：子菜单也用 AppMenu，保证二级菜单同样跟随全局透明度。
+
+        Qt 默认的 QMenu.addMenu("标题") 返回普通 QMenu，不继承 AppMenu 的
+        showEvent 透明度逻辑，导致股票右键的"加入分组/收藏颜色"等二级菜单不透明。
+        """
+        # addMenu(QMenu)：直接透传，调用方已自行构造
+        if len(args) == 1 and isinstance(args[0], QMenu):
+            return super().addMenu(*args, **kwargs)
+        # addMenu("标题") / addMenu(QIcon, "标题")：改为先建 AppMenu 再加入
+        sub = AppMenu(self)
+        if len(args) == 2:  # (QIcon, str)
+            sub.setIcon(args[0])
+            sub.setTitle(str(args[1]))
+        elif len(args) == 1:  # (str,)
+            sub.setTitle(str(args[0]))
+        else:  # 关键字 title=
+            sub.setTitle(str(kwargs.get("title", "")))
+        self.addAction(sub.menuAction())
+        return sub
+
+    def _apply_opacity(self) -> None:
         try:
             op = self._fixed_opacity if self._fixed_opacity is not None else window_opacity()
             self.setWindowOpacity(max(0.0, min(1.0, float(op))))
+        except Exception:
+            pass
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._apply_opacity()
+        # QMenu.exec() 内部在 showEvent 之后仍会多次重置窗口不透明度，
+        # 用短周期定时器在菜单显示期间持续同步，直到菜单关闭。
+        # 用 weakref 避免菜单关闭后被定时器访问到已销毁对象。
+        try:
+            import weakref
+            ref = weakref.ref(self)
+            self._opacity_timer = QTimer(self)
+            self._opacity_timer.setInterval(50)
+            def _sync():
+                obj = ref()
+                if obj is None or not obj.isVisible():
+                    t = getattr(obj, "_opacity_timer", None)
+                    if t is not None:
+                        t.stop()
+                    return
+                obj._apply_opacity()
+            self._opacity_timer.timeout.connect(_sync)
+            self._opacity_timer.start()
         except Exception:
             pass
 

@@ -20,6 +20,7 @@ import urllib.request
 from datetime import datetime
 from typing import Dict, List
 
+from app.core.global_symbols import EM_TO_INT, INT_TO_EM, is_index_like_code
 from app.core.models import ChartData, KLinePoint, MinutePoint, Quote
 from app.data.provider_base import DataProvider
 
@@ -49,8 +50,18 @@ def _is_index_code(code: str) -> bool:
 
 
 def _secid(code: str) -> str:
-    """600519.SH -> 1.600519 ; 000858.SZ -> 0.000858 ; sh.000001 -> 1.000001"""
+    """600519.SH -> 1.600519 ; 000858.SZ -> 0.000858 ; sh.000001 -> 1.000001 ;
+    bk.1036 -> 90.BK1036 ; int_gdaxi -> 100.GDAXI"""
     c = code.strip().upper()
+    if c.startswith("ZS."):
+        return "2." + c[3:]
+    if c.startswith("BK."):
+        return "90.BK" + c[3:]
+    if c.startswith("BK") and c[2:].isalnum():
+        return "90." + c
+    if c.startswith("INT_"):
+        em = INT_TO_EM.get(c.lower())
+        return em if em else "100." + c[4:]
     if "." in c:
         left, right = c.split(".", 1)
         # 指数格式 sh.000001（市场在前）
@@ -67,11 +78,26 @@ def _secid(code: str) -> str:
     return ("1." if c[:1] in "569" else "0.") + c
 
 
+# 东财行情镜像：单主机偶发限流时自动切换，避免盯盘中断
+EM_HOSTS = (
+    "push2.eastmoney.com", "1.push2.eastmoney.com",
+    "82.push2.eastmoney.com", "push2delay.eastmoney.com",
+)
+
+
 def _http_get(url: str) -> dict:
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://quote.eastmoney.com/"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        raw = resp.read().decode("utf-8", "ignore")
-    return json.loads(raw)
+    hosts = EM_HOSTS if "push2.eastmoney.com" in url else ("",)
+    last = None
+    for host in hosts:
+        u = url.replace("push2.eastmoney.com", host, 1) if host else url
+        try:
+            req = urllib.request.Request(
+                u, headers={"User-Agent": UA, "Referer": "https://quote.eastmoney.com/"})
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+                return json.loads(resp.read().decode("utf-8", "ignore"))
+        except Exception as e:
+            last = e
+    raise last
 
 
 class EastmoneyProvider(DataProvider):
@@ -83,7 +109,13 @@ class EastmoneyProvider(DataProvider):
 
     # ---------- 快照 ----------
     def fetch_quotes(self, codes: List[str]) -> Dict[str, Quote]:
+        # 指数类（大盘/板块/环球）走批量 ulist.np/get，避免逐股 stock/get 不稳定
+        idx_codes = [c for c in codes if is_index_like_code(c)]
+        stock_codes = [c for c in codes if not is_index_like_code(c)]
         result: Dict[str, Quote] = {}
+        if idx_codes:
+            result.update(self.fetch_indices(idx_codes))
+        codes = stock_codes
         for code in codes:
             url = (
                 "https://push2.eastmoney.com/api/qt/stock/get?"
@@ -168,35 +200,47 @@ class EastmoneyProvider(DataProvider):
             except (TypeError, ValueError):
                 preclose = 0.0
             points: List[MinutePoint] = []
-            cum_vol = cum_pv = 0.0
+            cum_vol = cum_pv = cum_amt = 0.0
             for line in lines:
                 parts = line.split(",")
-                # 2024-01-01 09:30,开,收,高,低,成交量,成交额,均价
+                # 2024-01-01 09:30,开,收,高,低,成交量(手),成交额(元),均价
                 t = parts[0][-5:] if len(parts[0]) >= 5 else parts[0]
                 price = float(parts[2]) if len(parts) > 2 else 0.0
                 vol = float(parts[5]) if len(parts) > 5 else 0.0
                 high = float(parts[3]) if len(parts) > 3 and parts[3] not in ("", "-") else price
                 low = float(parts[4]) if len(parts) > 4 and parts[4] not in ("", "-") else price
+                amt = float(parts[6]) if len(parts) > 6 and parts[6] not in ("", "-") else 0.0
                 cum_vol += vol
-                # 与成交量单位无关的 VWAP 近似（典型价×量），只用于官方均价缺失/异常时兜底
+                cum_amt += amt
                 cum_pv += ((high + low + price) / 3.0) * vol
+                # 真实 VWAP：累计成交额(元) / (累计成交量(手) × 100)
+                real_vwap = (cum_amt / (cum_vol * 100.0)) if (cum_vol > 0 and cum_amt > 0) else 0.0
                 try:
                     avg = float(parts[7]) if len(parts) > 7 and parts[7] not in ("", "-") else 0.0
                 except (TypeError, ValueError):
                     avg = 0.0
-                # 东财 f58 是官方累计均价（由未取整成交量计算），永远优先使用；
-                # 仅在字段缺失/非法时用累计成交额/成交量还原 VWAP。
-                # 不再用取整后的成交量交叉校验覆盖官方值，否则低成交个股均价会算错。
-                calc_avg = (cum_pv / cum_vol) if cum_vol > 0 else price
-                # 官方均价优先但需数量级合理；异常时用与成交量单位无关的 VWAP 近似，
-                # 绝不退化成 price，否则均价线会与价格线完全重合。
-                if avg <= 0 or (price > 0 and not (price * 0.5 <= avg <= price * 2.0)):
-                    avg = calc_avg or (preclose or price)
+                # 官方均价朴素优先，但要识别两类源头错误：
+                # ① 缺失/数量级异常（如科创板 /100 错位）；
+                # ② 官方字段直接等于现价、而真实 VWAP 明显不同——部分个股/科创板
+                #    接口的 f58 会用现价填充，导致均价线与价格线完全重合。
+                approx = (cum_pv / cum_vol) if cum_vol > 0 else price
+                bad_scale = avg <= 0 or (price > 0 and not (price * 0.5 <= avg <= price * 2.0))
+                # 仅当累计了足够成交（避免开盘首分钟噪声）且真实 VWAP 与现价有差异时，
+                # 才用"均价≈现价"判定填充错误。
+                filled_with_price = (
+                    cum_vol > 0 and price > 0 and real_vwap > 0
+                    and abs(avg - price) < 0.01
+                    and abs(real_vwap - price) / price > 0.002
+                    and abs(real_vwap - avg) / avg > 0.002
+                )
+                if bad_scale:
+                    avg = real_vwap or approx or (preclose or price)
+                elif filled_with_price:
+                    avg = real_vwap
                 points.append(MinutePoint(
                     time=t, price=price, avg=round(avg, 3), volume=vol,
                     open=float(parts[1]) if len(parts) > 1 and parts[1] not in ("", "-") else price,
-                    high=high, low=low,
-                    amount=float(parts[6]) if len(parts) > 6 and parts[6] not in ("", "-") else 0.0,
+                    high=high, low=low, amount=amt,
                 ))
             return ChartData(code=code, name=name, prev_close=preclose, points=points, status="ok")
         except Exception as e:
@@ -222,23 +266,33 @@ class EastmoneyProvider(DataProvider):
         if not lines:
             raise ValueError("备用接口无数据")
         points: List[MinutePoint] = []
-        cum_vol = cum_pv = 0.0
+        cum_vol = cum_pv = cum_amt = 0.0
         for line in lines:
-            # 时间,开,收,高,低,成交量,成交额
+            # 时间,开,收,高,低,成交量(手),成交额(元)
             parts = line.split(",")
             t = parts[0][-5:]
             price = float(parts[2])
             high = float(parts[3]) if len(parts) > 3 else price
             low = float(parts[4]) if len(parts) > 4 else price
             vol = float(parts[5])
+            amt = float(parts[6]) if len(parts) > 6 and parts[6] not in ("", "-") else 0.0
             cum_vol += vol
+            cum_amt += amt
             cum_pv += ((high + low + price) / 3.0) * vol
-            avg = (cum_pv / cum_vol) if cum_vol > 0 else price
+            # 均价优先用真实累计成交额/累计成交量（元/(手×100)），
+            # 成交额缺失时才退回典型价×量近似，避免均价线算错或与价格线重合。
+            if cum_vol > 0 and cum_amt > 0:
+                avg = cum_amt / (cum_vol * 100.0)
+            elif cum_vol > 0:
+                avg = cum_pv / cum_vol
+            else:
+                avg = price
+            if avg <= 0 or not (price * 0.5 <= avg <= price * 2.0):
+                avg = (cum_pv / cum_vol) if cum_vol > 0 else price
             points.append(MinutePoint(
                 time=t, price=price, avg=round(avg, 3), volume=vol,
                 open=float(parts[1]) if len(parts) > 1 else price,
-                high=high, low=low,
-                amount=float(parts[6]) if len(parts) > 6 else 0.0,
+                high=high, low=low, amount=amt,
             ))
         preclose = float(data.get("preKPrice") or 0) or (points[0].price if points else 0)
         return ChartData(code=code, name=str(data.get("name") or ""),
@@ -338,6 +392,18 @@ class EastmoneyProvider(DataProvider):
                 mkt = int(it.get("MktNum") or -1)
                 name = str(it.get("Name") or "")
                 utype = str(it.get("SecurityTypeName") or "")
+                # 板块指数（MktNum=90，BKxxxx；MktNum=2，中证/国证行业指数）
+                if mkt == 90 and code.startswith("BK"):
+                    out.append({"code": "bk." + code[2:].lower(), "name": name, "type": "板块"})
+                    continue
+                if mkt == 2 and code.isalnum():
+                    out.append({"code": "zs." + code.lower(), "name": name, "type": "板块"})
+                    continue
+                # 环球各国指数（MktNum=100，如 DJIA / GDAXI / HSI）
+                if mkt == 100 and code.isalnum():
+                    full = EM_TO_INT.get(code.upper(), "int_" + code.lower())
+                    out.append({"code": full, "name": name, "type": "指数"})
+                    continue
                 # MktNum: 1沪 0深 ; 判断指数：type含"指数"或代码为6位指数段
                 is_index = "指数" in utype or (len(code) == 6 and code[:3] in ("000", "399") and "指数" in name)
                 if len(code) != 6:
@@ -366,6 +432,10 @@ class EastmoneyProvider(DataProvider):
         prev = self._div(d.get("f60"), dec)
         chg = self._div(d.get("f169"), dec)
         pct = self._div(d.get("f170"), 2)
+        # 盘前 f43="-" 时现价为 0，不能当作有效快照参与多源合并
+        if price <= 0:
+            return Quote(code=code, name=str(d.get("f58") or ""), status="error",
+                         message="盘前/停牌无有效现价")
         # 部分字段缺失时用现价/昨收兜底
         if prev == 0 and price:
             prev = round(price - chg, dec)

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import sys
+import time
 
 from app.core.bus import bus
 from app.core.config import Config, feedback_path
@@ -20,11 +21,12 @@ from app.core.hotkey import HotkeyManager, hotkey_id_from_message
 from app.core.indices import index_name
 from app.core.models import ChartData, KLinePoint, Quote, TradeSignal
 from app.core.theme import (
-    DETAIL_MAX_W, DETAIL_MIN_W, DETAIL_RATIO, HEAT_DEFAULT_W, HEAT_MAX_W,
+    DETAIL_MAX_W, DETAIL_MIN_W, HEAT_DEFAULT_W, HEAT_MAX_W,
     HEAT_MIN_H, HEAT_MIN_W, RADIUS, SPACE, SPLIT_HIT, TITLE_H, WATCH_DEFAULT_W,
     WATCH_MAX_W, WATCH_MIN_W, apply_scheme_from_config, quote_color, tokens,
 )
 from app.data.provider_base import DataProvider
+from app.data.provider_factory import create_provider
 from app.data.refresh_manager import RefreshManager
 from app.quant.engine import SignalAlertEngine
 from app.quant.feedback import FeedbackStore
@@ -33,7 +35,8 @@ from app.service.product_client import ProductClient
 from app.qt_compat import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QStackedWidget, QPushButton,
     QFrame, Qt, QPoint, QTimer, QApplication, QCursor, QEvent, QSlider, QComboBox, QLineEdit,
-    Signal, QSize, QPainter, QColor, QPen, QFontMetrics, QPainterPath, QRegion, QDialog,
+    Signal, QSize, QPainter, QColor, QPen, QPainterPath, QRegion, QDialog,
+    QObject, QThread,
 )
 from app.ui.about_dialog import AboutDialog
 from app.ui.chart_view import K_MODES, MinuteChart
@@ -44,7 +47,7 @@ from app.ui.icons import make_icon
 from app.ui.index_bar import IndexBar
 from app.ui.news_ticker import NewsFetcher, NewsTicker
 from app.ui.quote_widget import QuoteList, ElidedLabel, WatchColumns, WatchHeader
-from app.ui.sector_dialog import PANEL_W as HEAT_PANEL_W, SectorHeatmapPanel
+from app.ui.sector_dialog import SectorHeatmapPanel
 from app.ui.settings_dialog import SettingsDialog
 from app.ui.signal_dialog import SignalStatsDialog
 from app.ui.recommend_dialog import RecommendDialog
@@ -93,6 +96,105 @@ TITLE_TIERS = (
 HOTKEY_FALLBACKS = {
     "toggle_mode": ["Ctrl+Alt+S", "Ctrl+Alt+Shift+S", "Ctrl+Alt+F9", "Ctrl+Shift+F9"],
 }
+
+
+class _ChartWorker(QObject):
+    """后台执行分时/日K取数与信号计算；UI 线程只负责渲染。"""
+
+    done = Signal(object)
+
+    def __init__(self, provider, parent=None):
+        super().__init__(parent)
+        self.provider = provider
+        self._daily_cache: dict[tuple, ChartData] = {}
+
+    def run(self, req: dict) -> None:
+        res = {
+            "seq": req.get("seq", 0),
+            "code": req.get("code", ""),
+            "mode": req.get("mode", "minute"),
+            "ok": False,
+            "err": "数据源暂时不可达，请稍后重试或切换其他股票",
+        }
+        try:
+            code = res["code"]
+            mode = res["mode"]
+            if mode in K_MODES:
+                limit = int(req.get("limit", 120))
+                key = (code, limit)
+                data = self._daily_cache.get(key)
+                if not data:
+                    data = self.provider.fetch_daily_kline(code, limit=limit)
+                    if data.status == "ok" and data.klines:
+                        self._daily_cache[key] = data
+                    else:
+                        self.done.emit(res)
+                        return
+                res["data"] = data
+            else:
+                data = self.provider.fetch_minutes(code)
+                sigs: list[TradeSignal] = []
+                if data.points:
+                    sigs = detect_signals(
+                        data.points, QuantParams.from_config(req.get("quant") or {}))
+                res["data"] = data
+                res["sigs"] = sigs
+            if getattr(res["data"], "points", None) or getattr(res["data"], "klines", None):
+                res["ok"] = True
+                res.pop("err", None)
+        except Exception:
+            pass
+        self.done.emit(res)
+
+
+class _ChartBridge(QObject):
+    """常驻后台线程桥接：避免每次 5s 刷新在 UI 线程同步等待网络。"""
+
+    requested = Signal(object)
+    done = Signal(object)
+
+    def __init__(self, provider, parent=None):
+        super().__init__(parent)
+        self._thread = QThread(self)
+        self._worker = _ChartWorker(provider)
+        self._worker.moveToThread(self._thread)
+        self.requested.connect(self._worker.run, Qt.QueuedConnection)
+        self._worker.done.connect(self._on_worker_done, Qt.QueuedConnection)
+        self._thread.start()
+        self._busy = False
+        self._seq = 0
+
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
+    def request(self, code: str, mode: str, limit: int,
+                quant: dict) -> int:
+        self._seq += 1
+        self._busy = True
+        self.requested.emit({
+            "seq": self._seq, "code": code, "mode": mode,
+            "limit": limit, "quant": quant,
+        })
+        return self._seq
+
+    def _on_worker_done(self, res: dict) -> None:
+        self._busy = False
+        self.done.emit(res)
+
+    def shutdown(self) -> None:
+        try:
+            self.requested.disconnect(self._worker.run)
+        except Exception:
+            pass
+        try:
+            self._thread.quit()
+            if not self._thread.wait(3000):
+                # 后台仍在等网络：进程即将退出，不跨线程析构运行中的 QObject
+                self._thread.setParent(None)
+                self._worker.setParent(None)
+        except Exception:
+            pass
 
 
 class VGrip(QWidget):
@@ -251,6 +353,11 @@ class MainWindow(QMainWindow):
         self._chart_timer = QTimer(self)
         self._chart_timer.timeout.connect(self._refresh_chart)
         self._chart_timer.setInterval(max(5, int(config.get("refresh_interval", 5))) * 1000)
+        # 图表后台线程使用独立数据源实例，避免与行情刷新线程共享可变状态
+        self._chart_bridge = _ChartBridge(create_provider(config), self)
+        self._chart_bridge.done.connect(self._on_chart_loaded)
+        self._chart_fail_until = 0.0      # 失败后 30s 冷却，避免每 5s 反复撞失败接口
+        self._chart_seq = 0               # 手动切换时递增，丢弃过期响应
 
         apply_scheme_from_config(config)
         self._build_ui()
@@ -277,21 +384,31 @@ class MainWindow(QMainWindow):
         self.feedback = FeedbackStore(feedback_path())
         self.service_core = None       # P5：可选本地服务，默认不启动
         self.service_server = None
-        # 产品统一入口：桌面端所有展示只走 ProductClient.product_view()
-        self.product_client = ProductClient(core=None)
+        # 产品统一入口：桌面端所有展示只走 ProductClient。
+        # 无论是否开启 HTTP 服务，都先建一个本地 ServiceCore 作为数据门面，
+        # 否则 core=None 时推荐/领先/五分区全部走空态，推荐看板看起来"无法使用"。
+        try:
+            from app.service.core import ServiceCore
+            from app.layers.core_position import CorePositionLayer
+            self.service_core = ServiceCore(config, provider, self.feedback)
+            # 注入底仓纪律层：技术看板"仓位纪律与风控"分区据此显示规则，
+            # 未注入时 core_layer=None 导致整个分区空态（看起来像"无数据"）。
+            self.service_core.attach_layers(core_layer=CorePositionLayer(),
+                                            data_fresh=True,
+                                            data_note="底仓规则为默认风险偏好，非实时统计")
+        except Exception:
+            self.service_core = None
+        self.product_client = ProductClient(core=self.service_core)
         if config.get("service_enabled", False):
             try:
-                from app.service.core import ServiceCore
                 from app.service.http_server import ServiceConfig, start_server
-                self.service_core = ServiceCore(config, provider, self.feedback)
                 srv_cfg = ServiceConfig(
                     port=int(config.get("service_port", 8765) or 8765),
                     token=str(config.get("service_token", "") or ""),
                 )
                 self.service_server = start_server(self.service_core, srv_cfg)
-                self.product_client = ProductClient(core=self.service_core)
             except Exception:
-                self.service_core = None
+                self.service_server = None
         self.signal_engine = SignalAlertEngine(provider, config, self.feedback)
         self.refresh = RefreshManager(provider, config, self.signal_engine)
         self.tray = TrayIcon(self)
@@ -310,7 +427,6 @@ class MainWindow(QMainWindow):
         self.taskbar_ticker = None
         self._deferred_panels_done = False
 
-        self._daily_cache: dict[tuple, ChartData] = {}   # (code, limit) -> ChartData
 
     # ---------- 尺寸工具 ----------
     @staticmethod
@@ -715,9 +831,37 @@ class MainWindow(QMainWindow):
         try:
             if event.type() == QEvent.WindowStateChange:
                 self._sync_max_state()
+                # 主窗最小化时二级面板（设置/统计/技术看板）一起隐藏，
+                # 恢复时再显示回来，避免主窗没了但弹窗还飘在桌面上。
+                if self.isMinimized():
+                    self._hide_dialogs_for_minimize()
+                elif getattr(self, "_dialogs_hidden_by_minimize", None):
+                    self._restore_dialogs_after_minimize()
         except Exception:
             pass
         super().changeEvent(event)
+
+    def _dialogs_for_minimize(self) -> list:
+        return [getattr(self, attr, None) for attr in
+                ("_settings_dialog", "_signal_dialog", "_recommend_dialog")]
+
+    def _hide_dialogs_for_minimize(self) -> None:
+        hidden = []
+        for dlg in self._dialogs_for_minimize():
+            if dlg is not None and dlg.isVisible():
+                hidden.append(dlg)
+                dlg.hide()
+        self._dialogs_hidden_by_minimize = hidden
+
+    def _restore_dialogs_after_minimize(self) -> None:
+        for dlg in getattr(self, "_dialogs_hidden_by_minimize", []) or []:
+            try:
+                if dlg is not None:
+                    dlg.show()
+                    dlg.raise_()
+            except Exception:
+                pass
+        self._dialogs_hidden_by_minimize = []
 
     # ---------- 窗口行为 ----------
     def _native_set_topmost(self, top: bool) -> bool:
@@ -747,8 +891,10 @@ class MainWindow(QMainWindow):
         mode = self.config.display_mode() if hasattr(self.config, "display_mode") else "window"
         top = bool(self.config.get("always_on_top", True))
         opacity = float(self.config.get("opacity", 0.94))
-        if abs(float(self.windowOpacity()) - opacity) > 0.01:
-            apply_global_opacity(opacity)
+        # 无条件同步全局透明度：旧逻辑用 self.windowOpacity() 与配置比较，
+        # 但主窗自身可能在 ghost/构造阶段被单独设过值，导致条件不满足，
+        # 全局 _GLOBAL_OPACITY 停留在模块默认 0.94，tooltip 等顶层浮层跟着锁定旧值。
+        apply_global_opacity(opacity)
 
         # 仅显示模式（托盘窗 / 悬浮窗）变化才重建窗口；置顶状态走原生 API，不再闪烁
         if mode == getattr(self, "_win_mode_key", None):
@@ -2013,8 +2159,16 @@ class MainWindow(QMainWindow):
         """非模态推荐看板：复用现有 Modal 体系，不触碰三栏布局与三模式。"""
         try:
             if self._recommend_dialog is None:
-                self._recommend_dialog = RecommendDialog(self, product_client=self.product_client)
+                name_map = {code: getattr(q, "name", "") for code, q in
+                            (getattr(self, "_quotes_cache", {}) or {}).items()
+                            if getattr(q, "name", "")}
+                self._recommend_dialog = RecommendDialog(self, product_client=self.product_client,
+                                                          config=self.config, name_map=name_map)
             dlg = self._recommend_dialog
+            # 每次打开都刷新名称映射（行情缓存可能后到）
+            dlg.name_map = {code: getattr(q, "name", "") for code, q in
+                            (getattr(self, "_quotes_cache", {}) or {}).items()
+                            if getattr(q, "name", "")}
             dlg.on_recommendations(self._reco_cache)
             dlg.on_leading(self._leading_cache)
             try:
@@ -2133,6 +2287,8 @@ class MainWindow(QMainWindow):
             button.setChecked(key == mode)
         self.chart.set_mode(mode)
         if self._chart_code:
+            self._chart_fail_until = 0.0
+            self._chart_seq += 1
             self._refresh_chart()
 
     def _on_config_changed(self) -> None:
@@ -2254,6 +2410,7 @@ class MainWindow(QMainWindow):
             pass
         try:
             self._chart_timer.stop()
+            self._chart_bridge.shutdown()
             self.ticker.stop()
             self.news_ticker.stop()
             self._news_timer.stop()
@@ -2472,6 +2629,8 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(1000, lambda: setattr(self, "_manual_chart_lock", False))
         self._chart_code = code
         self._chart_name = ""
+        self._chart_fail_until = 0.0
+        self._chart_seq += 1
         self.quote_list.select_code(code)
         self.detail_stack.setCurrentIndex(1)
         self._set_chart_open(True, refresh=False)
@@ -2531,39 +2690,53 @@ class MainWindow(QMainWindow):
                          klines=list(groups.values()))
 
     def _refresh_chart(self) -> None:
+        """仅发起后台取数请求，不在 UI 线程做网络/计算。"""
         code = self._chart_code
-        if not code:
+        if not code or self._chart_bridge.busy:
             return
+        if time.monotonic() < self._chart_fail_until:
+            return
+        mode = self.chart.mode
+        if mode in K_MODES:
+            label = {"day": "日K", "month": "月K", "quarter": "季K", "year": "年K"}[mode]
+            limit = 120 if mode == "day" else 800
+        else:
+            label = "分时"
+            limit = 0
+        self.chart.set_loading(True, f"正在获取{label}数据…")
+        q = self._quotes_cache.get(code)
+        if q is not None and mode not in K_MODES:
+            self.chart.set_prev_close(code, getattr(q, "prev_close", 0.0))
+        self._chart_seq = self._chart_bridge.request(
+            code, mode, limit, self.config.get("quant", {}))
+
+    def _on_chart_loaded(self, res: dict) -> None:
+        """后台结果回到 UI 线程：只做渲染。"""
+        code = res.get("code") or ""
+        mode = res.get("mode") or "minute"
+        cur_mode = self.chart.mode
+        if (res.get("seq") != self._chart_seq or code != self._chart_code
+                or mode != (cur_mode if cur_mode in K_MODES else "minute")):
+            return
+        if not res.get("ok"):
+            self._chart_fail_until = time.monotonic() + 30.0
+            self.chart.set_error(res.get("err") or "数据源暂时不可达，请稍后重试或切换其他股票")
+            self._update_detail_header(code)
+            return
+        self._chart_fail_until = 0.0
+        data: ChartData = res["data"]
+        if data.name:
+            self._chart_name = data.name
         try:
-            if self.chart.mode in K_MODES:
-                mode = self.chart.mode
+            if mode in K_MODES:
                 label = {"day": "日K", "month": "月K", "quarter": "季K", "year": "年K"}[mode]
-                self.chart.set_loading(True, f"正在获取{label}数据…")
-                limit = 120 if mode == "day" else 800
-                key = (code, limit)
-                data = self._daily_cache.get(key)
-                if not data:
-                    data = self.provider.fetch_daily_kline(code, limit=limit)
-                    if data.status == "ok" and data.klines:
-                        self._daily_cache[key] = data
-                if data.name:
-                    self._chart_name = data.name
                 shown = self._aggregate_klines(data, mode)
                 self.chart.set_data(shown, [], f"{label} · MA5/10/20")
             else:
-                self.chart.set_loading(True, "正在获取分时数据…")
                 q = self._quotes_cache.get(code)
                 if q is not None:
                     self.chart.set_prev_close(code, getattr(q, "prev_close", 0.0))
-                data: ChartData = self.provider.fetch_minutes(code)
-                sigs: list[TradeSignal] = []
-                if data.points:
-                    q = self.config.get("quant", {})
-                    sigs = detect_signals(data.points, QuantParams.from_config(q))
-                if data.name:
-                    self._chart_name = data.name
-                self.chart.set_data(data, sigs, "分时 · 均价线 / 买卖点")
+                self.chart.set_data(data, res.get("sigs") or [], "分时 · 均价线 / 买卖点")
         except Exception:
-            # 渲染/取数失败：显示空态提示，禁止纯黑屏
             self.chart.set_error("数据源暂时不可达，请稍后重试或切换其他股票")
         self._update_detail_header(code)

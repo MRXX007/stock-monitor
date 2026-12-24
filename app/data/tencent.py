@@ -124,6 +124,9 @@ class TencentProvider(DataProvider):
         prev = g(4)
         change = g(31)
         pct = g(32)
+        if price <= 0:
+            return Quote(code=code, name=str(f[1]) if len(f) > 1 else "",
+                         status="error", message="盘前/停牌无有效现价")
         if prev == 0 and price:
             prev = round(price - change, 2)
         if pct == 0 and prev:

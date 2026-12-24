@@ -9,7 +9,7 @@ from app.core.config import Config
 from app.core.hotkey import parse_hotkey
 from app.core.theme import SCHEME_LABELS, SPACE, normalize_scheme
 from app.qt_compat import (
-    QApplication, QFrame, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QScrollArea, Qt,
+    QApplication, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QScrollArea, Qt,
 )
 from app.ui.components import (
     Button, Checkbox, Input, Modal, NumberInput, Select, Switch,
@@ -69,6 +69,9 @@ class SettingsDialog(Modal):
         self.chk_regime = Switch(bool(quant.get("regime_filter", True)))
         self.chk_leading = Switch(bool(quant.get("leading_enabled", True)))
         self.chk_learn = Switch(bool(quant.get("learn_enabled", True)))
+        # 研究模式：开启后展示推荐/信号/回测等研究数据；默认关闭，与产品视图隔离
+        self.chk_research = Switch(bool(config.get("research_mode_enabled", False)))
+        self.chk_research_fixed = Switch(bool(config.get("research_fixed_params", True)))
         # 仓位纪律参数（默认风险偏好，非统计优化参数）
         risk = config.get("risk", {}) or {}
         self.spin_cooldown = NumberInput(int(risk.get("cooldown_minutes", 30) or 30), 0, 240)
@@ -77,7 +80,7 @@ class SettingsDialog(Modal):
         self.spin_chase = NumberInput(float(risk.get("avoid_chase_pct", 3.0) or 3.0), 0.5, 20.0)
         self.spin_trade_freq = NumberInput(int(risk.get("max_trades_per_day", 3) or 3), 1, 20)
         self.spin_max_idx = NumberInput(
-            config.max_indices() if hasattr(config, "max_indices") else 6, 1, 10)
+            config.max_indices() if hasattr(config, "max_indices") else 6, 1, 20)
 
         hk = config.get("hotkeys", {}) or {}
         self.chk_hotkey = Checkbox("启用全局快捷键（保存后立即生效）", bool(hk.get("enabled", True)))
@@ -120,6 +123,8 @@ class SettingsDialog(Modal):
         l2.addWidget(self._row_switch("趋势过滤（逆势信号降权）", self.chk_regime))
         l2.addWidget(self._row_switch("领先预警（贴近高低点提示）", self.chk_leading))
         l2.addWidget(self._row_switch("在线学习（本地样本积累）", self.chk_learn))
+        l2.addWidget(self._row_switch("研究模式（显示推荐/信号/回测）", self.chk_research))
+        l2.addWidget(self._row_switch("研究固定参数（禁止按结果调阈值）", self.chk_research_fixed))
         col.addWidget(g2)
 
         # 分组：仓位纪律（默认风险偏好，非统计优化参数）
@@ -317,6 +322,9 @@ class SettingsDialog(Modal):
         quant["leading_enabled"] = bool(self.chk_leading.isChecked())
         quant["learn_enabled"] = bool(self.chk_learn.isChecked())
         self.config.set("quant", quant)
+        # 研究模式开关（顶层配置，非 quant 子段）
+        self.config.set("research_mode_enabled", bool(self.chk_research.isChecked()))
+        self.config.set("research_fixed_params", bool(self.chk_research_fixed.isChecked()))
         # 仓位纪律参数（风险偏好，非统计优化）
         risk = dict(self.config.get("risk", {}) or {})
         risk["cooldown_minutes"] = int(self.spin_cooldown.value())

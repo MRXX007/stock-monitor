@@ -5,7 +5,10 @@ import threading
 from typing import List, Optional
 
 from app.core.config import Config, normalize_code, normalize_index
-from app.core.indices import index_name
+from app.core.global_symbols import (
+    GLOBAL_FUTURES, GLOBAL_INDICES, GLOBAL_SECTOR_INDICES, GLOBAL_STOCKS, global_name,
+)
+from app.core.indices import INDEX_CATALOG, index_name
 from app.core.search import SearchResult, search_all
 from app.core.theme import SPACE, tokens
 from app.qt_compat import (
@@ -14,7 +17,7 @@ from app.qt_compat import (
 )
 from app.ui.components import Button, Input, Modal
 
-TYPE_TAG = {"股票": "[股票]", "ETF": "[ETF]", "指数": "[指数]"}
+TYPE_TAG = {"股票": "[股票]", "ETF": "[ETF]", "指数": "[指数]", "板块": "[板块]"}
 
 
 class _SearchBridge(QObject):
@@ -26,10 +29,8 @@ def _run_search(bridge: _SearchBridge, seq: int, kw: str, mode: str) -> None:
         results = search_all(kw, limit=30)
     except Exception:
         results = []
-    if mode == "index":
-        results = [r for r in results if r.type == "指数"]
-    else:
-        results = [r for r in results if r.type in ("股票", "ETF")]
+    # 自选模式也允许添加板块/大盘/环球指数；指数模式只允许指数类
+    results = [r for r in results if r.type in ("指数", "板块", "股票", "ETF")]
     try:
         bridge.done.emit(seq, results)
     except RuntimeError:
@@ -66,16 +67,20 @@ class AddSymbolDialog(Modal):
         lay.addWidget(title)
 
         if self.mode == "index":
-            ph = "输入指数名称 / 简称 / 代码，如 沪深300、科创50、000905"
+            ph = "输入指数 / 板块 / 全球指数 / 期货：沪深300、半导体、德国DAX30、hf_GC"
         else:
-            ph = "输入股票名称 / 简称 / 代码，如 贵州茅台、600519、宁德时代"
+            ph = "输入股票 / 板块指数 / 大盘指数 / 环球指数：贵州茅台、半导体、上证指数、德国DAX30"
         self.edit = Input(placeholder=ph)
         self.edit.setClearButtonEnabled(True)
         self.edit.textChanged.connect(self._on_text)
         self.edit.returnPressed.connect(self._on_enter)
         lay.addWidget(self.edit)
 
-        self.lbl_status = QLabel("支持中文名称、简称与代码；输入后自动检索。")
+        hint = ("支持中文名称、代码；可添加板块/大盘/环球指数与期货（bk.1036 / int_fchi / hf_GC）。"
+                if self.mode == "index" else
+                "支持板块指数（bk.1036/半导体）、大盘指数（sh.000001/上证指数）、"
+                "环球各国指数（int_fchi/德国DAX30）及 A 股/美股。")
+        self.lbl_status = QLabel(hint)
         self.lbl_status.setObjectName("subInfo")
         self.lbl_status.setWordWrap(True)
         lay.addWidget(self.lbl_status)
@@ -85,6 +90,26 @@ class AddSymbolDialog(Modal):
         self.list.itemDoubleClicked.connect(self._on_dclick)
         self.list.currentRowChanged.connect(self._on_row_changed)
         lay.addWidget(self.list, 1)
+
+        # 快捷预设：板块指数 / 大盘指数 / 环球各国指数 / 美股 / 期货
+        preset_title = QLabel("快捷添加：板块指数 · 大盘指数 · 环球指数 · 美股 / 期货")
+        preset_title.setObjectName("secTitle")
+        lay.addWidget(preset_title)
+        self.preset_list = QListWidget()
+        self.preset_list.setObjectName("globalPresetList")
+        self.preset_list.setMaximumHeight(156)
+        groups = self._preset_groups()
+        for header, items in groups:
+            h = QListWidgetItem(header)
+            h.setFlags(h.flags() & ~Qt.ItemIsSelectable)
+            self.preset_list.addItem(h)
+            for r in items:
+                it = QListWidgetItem(f"{TYPE_TAG.get(r.type, '')}  {r.name}    {r.code}")
+                it.setData(Qt.UserRole, r)
+                self.preset_list.addItem(it)
+        self.preset_list.itemDoubleClicked.connect(self._on_preset_dclick)
+        self.preset_list.itemClicked.connect(self._on_preset_click)
+        lay.addWidget(self.preset_list)
 
         btns = QHBoxLayout()
         btns.setSpacing(SPACE["2"])
@@ -104,6 +129,19 @@ class AddSymbolDialog(Modal):
         self._debounce.setInterval(220)
         self._debounce.timeout.connect(self._do_search)
 
+    def _preset_groups(self):
+        sectors = [SearchResult(s.code, s.name, "板块") for s in GLOBAL_SECTOR_INDICES]
+        broad = [SearchResult(i.code, i.name, "指数")
+                 for i in INDEX_CATALOG if i.category == "宽基"][:10]
+        global_idx = [SearchResult(s.code, s.name, "指数") for s in GLOBAL_INDICES]
+        futures = [SearchResult(s.code, s.name, "指数") for s in GLOBAL_FUTURES]
+        us_stocks = [SearchResult(s.code, s.name, "股票") for s in GLOBAL_STOCKS]
+        if self.mode == "index":
+            return [("板块指数", sectors), ("大盘指数", broad),
+                    ("环球各国指数 / 期货", global_idx + futures)]
+        return [("板块指数", sectors), ("大盘指数", broad),
+                ("环球各国指数", global_idx), ("美股股票", us_stocks)]
+
     def _apply_style(self) -> None:
         if hasattr(self, "edit"):
             self.edit.setMinimumHeight(SPACE["8"])
@@ -117,15 +155,20 @@ class AddSymbolDialog(Modal):
         if self.mode == "index":
             code = normalize_index(kw)
             if code:
-                return SearchResult(code, index_name(code) or code, "指数")
+                name = index_name(code) or global_name(code) or code
+                return SearchResult(code, name, "指数")
         else:
             code = normalize_code(kw)
             if code:
-                return SearchResult(code, code, "股票")
+                typ = "指数" if code.startswith(("bk.", "zs.", "sh.", "sz.", "int_", "gb_$")) else "股票"
+                name = global_name(code) or index_name(code) or code
+                return SearchResult(code, name, typ)
         return None
 
     def _on_text(self, _text: str) -> None:
         kw = self.edit.text().strip()
+        if getattr(self, "preset_list", None) is not None:
+            self.preset_list.clearSelection()
         self._debounce.start()
         if not kw:
             self._seq += 1
@@ -211,7 +254,26 @@ class AddSymbolDialog(Modal):
         if r:
             self._choose(r)
 
+    def _on_preset_click(self, item: QListWidgetItem) -> None:
+        """点选预设：同步到编辑框，便于用户看到代码后再确认。"""
+        r = item.data(Qt.UserRole)
+        if r:
+            self.list.clearSelection()
+            self.btn_add.setEnabled(True)
+            self._set_status(f"已选 {r.name}（{r.code}）· 点“添加”或双击确认")
+
+    def _on_preset_dclick(self, item: QListWidgetItem) -> None:
+        r = item.data(Qt.UserRole)
+        if r:
+            self._choose(r)
+
     def _confirm(self) -> None:
+        preset = getattr(self, "preset_list", None)
+        if preset is not None and preset.currentItem() is not None:
+            r = preset.currentItem().data(Qt.UserRole)
+            if r:
+                self._choose(r)
+                return
         item = self.list.currentItem()
         if item is not None:
             r = item.data(Qt.UserRole)

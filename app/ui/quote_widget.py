@@ -31,6 +31,16 @@ from app.ui.watch_groups import AppMenu
 from app.ui.theme import mono_font, ui_font, window_opacity
 
 ROW_H = 48
+
+
+def _set_color_css(widget, color: str) -> None:
+    """仅当颜色变化时才 setStyleSheet，避免行情刷新反复触发样式 polish。"""
+    if getattr(widget, "_css_color", None) == color:
+        return
+    widget._css_color = color
+    widget.setStyleSheet(f"color:{color};")
+
+
 PRICE_W = 76
 PCT_W = 76
 ALERT_W = 30
@@ -534,12 +544,12 @@ class StockRow(QWidget):
         # 收藏只给名称/代码/预警着色；现价与涨幅必须始终红涨绿跌
         if self._fav:
             self.lbl_name.setColor(self._fav)
-            self.lbl_code.setStyleSheet(f"color:{self._fav};")
-            self.lbl_alert.setStyleSheet(f"color:{self._fav};")
+            _set_color_css(self.lbl_code, self._fav)
+            _set_color_css(self.lbl_alert, self._fav)
         else:
             self.lbl_name.setColor(t["foreground"] if ok else t["muted_foreground"])
-            self.lbl_code.setStyleSheet(f"color:{t['muted_foreground']};")
-            self.lbl_alert.setStyleSheet(f"color:{t['muted_foreground']};")
+            _set_color_css(self.lbl_code, t["muted_foreground"])
+            _set_color_css(self.lbl_alert, t["muted_foreground"])
         if ok:
             color = t["up"] if q.change_pct > 0 else (t["down"] if q.change_pct < 0 else t["flat"])
             self.lbl_price.set_token_color(color)
@@ -1051,7 +1061,7 @@ class QuoteList(QListWidget):
         self._in_layout = False
         self._last_name_w = -1
         self.setObjectName("quoteList")
-        self.setSelectionMode(QListWidget.SingleSelection)
+        self.setSelectionMode(QListWidget.ExtendedSelection)  # 支持 Ctrl/Shift 多选批量删除
         self.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.setHorizontalScrollMode(QListWidget.ScrollPerPixel)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
@@ -1220,8 +1230,8 @@ class QuoteList(QListWidget):
             w = self.itemWidget(it)
             if isinstance(w, StockRow):
                 w.set_period(self._period_changes.get(code))
-        if self.sort_mode and self.sort_key != "pct" and self._ordered_codes() != self._current_order():
-            self.rebuild()
+        # 排序顺序仅在用户点击表头/切分组时刷新；行情 tick 不做行控件重排，
+        # 避免高频 takeItem/insertItem 造成 Qt 视图对象生命周期竞态与滚动跳动。
 
     def set_active_group(self, gid: str) -> None:
         """切换当前展示分组（只重建列表，不改行情/列宽/排序）。"""
@@ -1264,6 +1274,8 @@ class QuoteList(QListWidget):
             pass
         t = tokens()
         cur_code = self.current_code()
+        bar = self.verticalScrollBar()
+        scroll = bar.value()
         self.clear()
         self.blockSignals(True)
         try:
@@ -1286,9 +1298,13 @@ class QuoteList(QListWidget):
             self.blockSignals(False)
         self._apply_layout()
         if cur_code:
-            self.select_code(cur_code)
-        else:
-            self._sync_selection()
+            for i in range(self.count()):
+                it = self.item(i)
+                if it.data(Qt.UserRole) == cur_code:
+                    self.setCurrentItem(it)   # 仅恢复选中，不 scrollToItem 跳回顶部
+                    break
+        self._sync_selection()
+        bar.setValue(min(scroll, bar.maximum()))
 
     def select_code(self, code: str) -> None:
         for i in range(self.count()):
@@ -1318,11 +1334,9 @@ class QuoteList(QListWidget):
         return [self.item(i).data(Qt.UserRole) for i in range(self.count())]
 
     def update_quotes(self, quotes: Dict[str, Quote]) -> None:
+        # 行情 tick 只更新单元格文本/颜色，不做任何行控件增删重排：
+        # 排序在点击表头/切换分组时生成快照，避免滚动跳回顶部与 Qt 视图对象竞态。
         self._last_quotes.update(quotes)
-        if self.sort_mode and not getattr(self, "_dragging", False) and \
-                self._ordered_codes() != self._current_order():
-            self.rebuild()      # 排序模式下顺序变化：按新顺序重排（行控件轻量）
-            return
         for i in range(self.count()):
             it = self.item(i)
             code = it.data(Qt.UserRole)
@@ -1343,7 +1357,7 @@ class QuoteList(QListWidget):
         if not isinstance(cfg, dict) or not cfg.get("enabled", True):
             w.lbl_alert.setText(cfg.get("disabled_mark", "") if isinstance(cfg, dict) else "")
             w.lbl_alert.setToolTip("")
-            w.lbl_alert.setStyleSheet(f"color:{color};")
+            _set_color_css(w.lbl_alert, color)
             return
         tags = []
         tip_parts = []
@@ -1358,7 +1372,7 @@ class QuoteList(QListWidget):
             tags.append("A")
             tip_parts.append("算法买卖点提醒")
         w.lbl_alert.setText("".join(tags))
-        w.lbl_alert.setStyleSheet(f"color:{color};")
+        _set_color_css(w.lbl_alert, color)
         w.lbl_alert.setToolTip(("预警：" + " · ".join(tip_parts)) if tip_parts else "")
 
     def _repaint_alerts(self) -> None:
@@ -1389,7 +1403,7 @@ class QuoteList(QListWidget):
                 if w.quote is not None:
                     self._mark_alert(code, w, w.quote)
                 else:
-                    w.lbl_alert.setStyleSheet(f"color:{fav_tok or t['muted_foreground']};")
+                    _set_color_css(w.lbl_alert, fav_tok or t["muted_foreground"])
 
     # ---------- 长按拖动排序 ----------
     @staticmethod
@@ -1811,6 +1825,12 @@ class QuoteList(QListWidget):
             info["fav_clear"] = fav_menu.addAction("取消收藏")
             menu.addSeparator()
             info["del"] = menu.addAction("－ 从当前分组移除")
+        # 批量删除：多选（Ctrl/Shift）超过 1 只时显示
+        selected = [it.data(Qt.UserRole) for it in self.selectedItems()]
+        selected = [c for c in selected if c]
+        if len(selected) > 1:
+            menu.addSeparator()
+            info["batch_del"] = menu.addAction(f"－ 批量删除选中的 {len(selected)} 只（当前分组）")
         return menu, info
 
     def _apply_menu_action(self, act, info: dict) -> None:
@@ -1853,6 +1873,30 @@ class QuoteList(QListWidget):
         elif info.get("del") is not None and act == info.get("del"):
             gid = str(self.config.watch_groups().get("active", self.config.GROUP_ALL))
             self.config.remove_from_group(gid, code)
+            bus().config_changed.emit()
+        elif info.get("batch_del") is not None and act == info.get("batch_del"):
+            codes = [it.data(Qt.UserRole) for it in self.selectedItems()]
+            codes = [c for c in codes if c]
+            if not codes:
+                return
+            # 确认对话框（Yes/No）
+            try:
+                from app.qt_compat import QMessageBox
+                box = QMessageBox(self.window())
+                box.setWindowTitle("批量删除")
+                box.setText(f"确定从当前分组移除选中的 {len(codes)} 只股票？\n"
+                            + "、".join(codes[:8]) + ("…" if len(codes) > 8 else ""))
+                box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+                box.setDefaultButton(QMessageBox.No)
+                if box.exec() != QMessageBox.Yes:
+                    return
+            except Exception:
+                pass
+            gid = str(self.config.watch_groups().get("active", self.config.GROUP_ALL))
+            removed = 0
+            for c in codes:
+                if self.config.remove_from_group(gid, c):
+                    removed += 1
             bus().config_changed.emit()
 
     def _on_menu(self, pos) -> None:

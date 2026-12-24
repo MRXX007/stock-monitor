@@ -20,8 +20,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List
 
+from app.core.global_symbols import is_global_code, is_index_like_code
 from app.core.models import ChartData, Quote
 from app.data.eastmoney import EastmoneyProvider
+from app.data.global_quote import fetch_global_quotes, fetch_sector_index_quotes
 from app.data.provider_base import DataProvider
 from app.data.sina import SinaProvider
 from app.data.tencent import TencentProvider
@@ -87,9 +89,10 @@ class FailoverProvider(DataProvider):
         """按延迟从快到慢排序；未测速的源排在已测速源之后并保持原顺序。"""
         if not self.speed_first:
             return names
-        known = [n for n in names if n in self._latency]
-        unknown = [n for n in names if n not in self._latency]
-        known.sort(key=lambda n: self._latency[n])
+        with self._lock:
+            known = [n for n in names if n in self._latency]
+            unknown = [n for n in names if n not in self._latency]
+            known.sort(key=lambda n: self._latency[n])
         return known + unknown
 
     def probe_speeds(self, sample_code: str | None = None) -> Dict[str, float]:
@@ -127,8 +130,9 @@ class FailoverProvider(DataProvider):
         """按间隔触发重新测速；首次必测。"""
         if not self.speed_first:
             return
-        if self._last_probe and time.time() - self._last_probe < self.probe_interval:
-            return
+        with self._lock:
+            if self._last_probe and time.time() - self._last_probe < self.probe_interval:
+                return
         self.probe_speeds()
 
     def _update_latency(self, name: str, start: float, ok: bool) -> None:
@@ -141,16 +145,18 @@ class FailoverProvider(DataProvider):
 
     def speed_report(self) -> str:
         """供状态栏展示的测速摘要，如 '最快:腾讯 120ms'。"""
-        if not self._latency:
-            return ""
-        fastest = min(self._latency.items(), key=lambda kv: kv[1])
+        with self._lock:
+            if not self._latency:
+                return ""
+            fastest = min(self._latency.items(), key=lambda kv: kv[1])
         return f"最快:{SOURCE_LABEL.get(fastest[0], fastest[0])} {int(fastest[1])}ms"
 
     def latency_report(self) -> tuple[str, int]:
         """返回 (最快数据源名称, 延迟毫秒)，无数据时返回 ("", 0)。"""
-        if not self._latency:
-            return "", 0
-        fastest = min(self._latency.items(), key=lambda kv: kv[1])
+        with self._lock:
+            if not self._latency:
+                return "", 0
+            fastest = min(self._latency.items(), key=lambda kv: kv[1])
         return SOURCE_LABEL.get(fastest[0], fastest[0]), int(fastest[1])
 
     @staticmethod
@@ -162,6 +168,14 @@ class FailoverProvider(DataProvider):
             return new
         if getattr(new, "status", "") != "ok":
             return old
+        # 盘前零现价快照（常伴随 -100%）绝不能覆盖有效的最近收盘价
+        try:
+            if float(getattr(new, "price", 0) or 0) <= 0:
+                return old
+            if float(getattr(old, "price", 0) or 0) <= 0:
+                return new
+        except (TypeError, ValueError):
+            pass
         try:
             ot = str(getattr(old, "time", "") or "")[-8:]
             nt = str(getattr(new, "time", "") or "")[-8:]
@@ -171,19 +185,28 @@ class FailoverProvider(DataProvider):
             pass
         return old
 
-    # ---------- 快照 ----------
-    def fetch_quotes(self, codes: List[str]) -> Dict[str, Quote]:
+    # ---------- 全球标的（新浪 gb_/int_/hf_，与各源链解耦）----------
+    @staticmethod
+    def _split_global(codes: List[str]) -> tuple[List[str], List[str]]:
+        """拆分为 (全球代码, 本地代码)；全球代码单独走新浪接口。"""
+        glob = [c for c in codes if is_global_code(c)]
+        local = [c for c in codes if not is_global_code(c)]
+        return glob, local
+
+    def _merge_chain(self, codes: List[str], names: List[str],
+                     merged: Dict[str, Quote], used: List[str],
+                     method: str = "fetch_quotes") -> None:
         if not codes:
-            return {}
-        self.maybe_probe()
-        order = [n for n in self._ordered(self.chain_names) if n in self._providers]
-        merged: Dict[str, Quote] = {}
-        used: List[str] = []
+            return
+        order = [n for n in self._ordered(names) if n in self._providers]
         for name in order:
+            # 同花顺对 sh./sz. 指数返回无关标的（如 12.08），指数类必须排除该源
+            if name == "tonghuashun" and any(is_index_like_code(c) for c in codes):
+                continue
             provider = self._providers[name]
             t0 = time.perf_counter()
             try:
-                part = provider.fetch_quotes(codes)
+                part = getattr(provider, method)(codes)
             except Exception:
                 continue
             ok_any = any(getattr(q, "status", "") == "ok" for q in part.values())
@@ -194,35 +217,52 @@ class FailoverProvider(DataProvider):
                 merged[code] = self._fresher(merged.get(code), q)
             if all(getattr(merged.get(c), "status", "") == "ok" for c in codes):
                 break
+
+    # ---------- 快照 ----------
+    def fetch_quotes(self, codes: List[str]) -> Dict[str, Quote]:
+        if not codes:
+            return {}
+        glob, local = self._split_global(codes)
+        bk_codes = [c for c in local if c.startswith("bk.")]
+        rest = [c for c in local if not c.startswith("bk.")]
+        idx = [c for c in rest if is_index_like_code(c)]
+        stk = [c for c in rest if not is_index_like_code(c)]
+        merged: Dict[str, Quote] = {}
+        used: List[str] = []
+        if glob:
+            merged.update(fetch_global_quotes(glob))
+            used.append("sina")
+        if bk_codes:
+            merged.update(fetch_sector_index_quotes(bk_codes))
+            used.append("eastmoney")
+        if rest:
+            self.maybe_probe()
+            self._merge_chain(idx, self.chain_names, merged, used)
+            self._merge_chain(stk, self.chain_names, merged, used)
         for code in codes:
             if code not in merged:
                 merged[code] = Quote(code=code, status="error", message="所有行情源均不可用")
         self.last_used["quotes"] = "+".join(SOURCE_LABEL.get(u, u) for u in dict.fromkeys(used))
         return merged
 
-    # ---------- 指数（独立源链，最多 5 家）----------
+    # ---------- 指数（独立源链，最多 5 家；全球指数/期货走新浪）----------
     def fetch_indices(self, codes: List[str]) -> Dict[str, Quote]:
         if not codes:
             return {}
-        self.maybe_probe()
-        order = [n for n in self._ordered(self.index_chain_names) if n in self._providers]
+        glob, local = self._split_global(codes)
+        bk_codes = [c for c in local if c.startswith("bk.")]
+        rest = [c for c in local if not c.startswith("bk.")]
         merged: Dict[str, Quote] = {}
         used: List[str] = []
-        for name in order:
-            provider = self._providers[name]
-            t0 = time.perf_counter()
-            try:
-                part = provider.fetch_indices(codes)
-            except Exception:
-                continue
-            ok_any = any(getattr(q, "status", "") == "ok" for q in part.values())
-            self._update_latency(name, t0, ok_any)
-            if ok_any:
-                used.append(name)
-            for code, q in part.items():
-                merged[code] = self._fresher(merged.get(code), q)
-            if all(getattr(merged.get(c), "status", "") == "ok" for c in codes):
-                break
+        if glob:
+            merged.update(fetch_global_quotes(glob))
+            used.append("sina")
+        if bk_codes:
+            merged.update(fetch_sector_index_quotes(bk_codes))
+            used.append("eastmoney")
+        if rest:
+            self.maybe_probe()
+            self._merge_chain(rest, self.index_chain_names, merged, used, "fetch_indices")
         for code in codes:
             if code not in merged:
                 merged[code] = Quote(code=code, status="error", message="所有指数源均不可用")
@@ -231,6 +271,9 @@ class FailoverProvider(DataProvider):
 
     # ---------- 分时 ----------
     def fetch_minutes(self, code: str) -> ChartData:
+        if is_global_code(code):
+            return ChartData(code=code, status="error",
+                             message="全球标的（美股/指数/期货）暂仅提供实时行情，不支持分时明细")
         self.maybe_probe()
         order = [n for n in self._ordered(self.chain_names) if n in self._providers]
         tried: List[str] = []
@@ -251,6 +294,9 @@ class FailoverProvider(DataProvider):
 
     # ---------- 日 K 线（东财专用，失败时尝试聚合链）----------
     def fetch_daily_kline(self, code: str, limit: int = 120) -> ChartData:
+        if is_global_code(code):
+            return ChartData(code=code, status="error",
+                             message="全球标的（美股/指数/期货）暂仅提供实时行情，不支持日K线")
         em = self._providers.get("eastmoney")
         if em:
             try:
