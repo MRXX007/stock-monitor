@@ -5,6 +5,8 @@
   int_全球指数（小写，如 int_hangseng；新浪不可用时回退东财 100.<CODE>）
   hf_期货（后缀必须大写，如 hf_GC —— 新浪对 hf_gc 返回空串）
   bk.XXXX 东财板块指数（如 bk.1036 半导体；走东财板块列表接口）
+  pt.XXXX 腾讯板块指数（如 pt.01801080 电子；东财限流时的行业板块兜底）
+  zs.XXXX 中证/国证指数（如 zs.H30184 半导体；东财 secid=2.XXXX）
 
 本模块只依赖标准库，供 config / search / 面板 / 对话框共用，避免重复目录与循环导入。
 """
@@ -15,6 +17,7 @@ from dataclasses import dataclass
 GLOBAL_PREFIXES = ("gb_", "int_", "hf_")
 SECTOR_PREFIX = "bk."
 CS_INDEX_PREFIX = "zs."       # 中证/国证指数（东财 secid=2.XXXX）
+TX_SECTOR_PREFIX = "pt."      # 腾讯行业/概念板块指数
 
 # 环球指数 -> 东方财富 100.<CODE> 映射（新浪仅覆盖部分指数，其余由东财补齐）
 INT_TO_EM = {
@@ -121,6 +124,22 @@ GLOBAL_SYMBOL_CATALOG: tuple[GlobalSymbol, ...] = (
     GlobalSymbol("bk.1023", "培育钻石", "板块"),
     GlobalSymbol("bk.0883", "数字货币", "板块"),
     GlobalSymbol("bk.0969", "汽车芯片", "板块"),
+    # ---- 腾讯申万一级行业板块（东财限流时可用）----
+    GlobalSymbol("pt.01801120", "食品饮料", "板块"),
+    GlobalSymbol("pt.01801110", "家用电器", "板块"),
+    GlobalSymbol("pt.01801150", "医药生物", "板块"),
+    GlobalSymbol("pt.01801730", "电力设备", "板块"),
+    GlobalSymbol("pt.01801080", "电子", "板块"),
+    GlobalSymbol("pt.01801050", "有色金属", "板块"),
+    GlobalSymbol("pt.01801880", "汽车", "板块"),
+    GlobalSymbol("pt.01801780", "银行", "板块"),
+    GlobalSymbol("pt.01801770", "通信", "板块"),
+    GlobalSymbol("pt.01801750", "计算机", "板块"),
+    GlobalSymbol("pt.01801740", "国防军工", "板块"),
+    GlobalSymbol("pt.01801760", "传媒", "板块"),
+    GlobalSymbol("pt.01801950", "煤炭", "板块"),
+    GlobalSymbol("pt.01801180", "房地产", "板块"),
+    GlobalSymbol("pt.01801790", "非银金融", "板块"),
 )
 
 # 兼容旧结构：[(code, name, market), ...]
@@ -142,9 +161,9 @@ def is_global_code(code: str) -> bool:
 def is_sector_code(code: str) -> bool:
     """是否为板块指数代码（东财 bk.XXXX / 中证 zs.XXXX）。"""
     s = str(code or "").strip().lower()
-    if s.startswith((SECTOR_PREFIX, CS_INDEX_PREFIX)):
+    if s.startswith((SECTOR_PREFIX, CS_INDEX_PREFIX, TX_SECTOR_PREFIX)):
         return s[3:].isalnum()
-    return s.startswith("bk") and s[2:].isalnum()
+    return (s.startswith("bk") or s.startswith("pt")) and s[2:].isalnum()
 
 
 def is_index_like_code(code: str) -> bool:
@@ -193,6 +212,10 @@ def normalize_global_code(raw: str) -> str:
         return "int_" + s[4:]
     if s.startswith("hf_"):
         return "hf_" + s[3:].upper()
+    if s.startswith("pt."):
+        return TX_SECTOR_PREFIX + s[3:]
+    if s.startswith("pt") and s[2:].isalnum():
+        return TX_SECTOR_PREFIX + s[2:]
     if s.startswith("zs."):
         return CS_INDEX_PREFIX + s[3:]
     if s.startswith("bk."):

@@ -185,12 +185,65 @@ def _fill_from_tencent(codes: List[str], out: Dict[str, Quote]) -> None:
         pass
 
 
-def fetch_sector_index_quotes(codes: List[str], timeout: int = TIMEOUT) -> Dict[str, Quote]:
-    """东财板块指数（bk.XXXX）批量行情：ulist.np/get + 镜像重试。"""
-    wanted = [c for c in codes if c.startswith("bk.")]
-    if not wanted:
-        return {}
+def _fetch_tx_sector_quotes(wanted: List[str], timeout: int) -> Dict[str, Quote]:
+    """腾讯板块指数（pt.XXXX）批量行情：行业 hy + 概念 gn 排行榜。"""
     out: Dict[str, Quote] = {}
+    try:
+        import json
+        import urllib.parse
+        for bt in ("hy", "gn"):
+            for offset in (0, 200, 400, 600, 800):
+                url = ("https://proxy.finance.qq.com/cgi/cgi-bin/rank/pt/getRank?"
+                       + urllib.parse.urlencode({
+                           "board_type": bt, "sort_type": "price", "direct": "down",
+                           "offset": str(offset), "count": "200",
+                       }))
+                req = urllib.request.Request(url, headers={
+                    "User-Agent": UA, "Referer": "https://gu.qq.com/"})
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    rows = ((json.loads(resp.read().decode("utf-8", "ignore"))
+                             .get("data") or {}).get("rank_list") or [])
+                for d in rows:
+                    raw = str(d.get("code") or "").lower()
+                    code = "pt." + (raw[2:] if raw.startswith("pt") else raw)
+                    if code not in wanted or code in out:
+                        continue
+                    try:
+                        price = float(d.get("zxj") or 0)
+                        chg = float(d.get("zd") or 0)
+                        pct = float(d.get("zdf") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if price <= 0:
+                        continue
+                    out[code] = Quote(
+                        code=code, name=global_name(code) or str(d.get("name") or ""),
+                        price=price, prev_close=round(price - chg, 2),
+                        change=chg, change_pct=pct, decimals=2, status="ok",
+                    )
+                if len(rows) < 200 or all(c in out for c in wanted):
+                    break
+            if all(c in out for c in wanted):
+                break
+    except Exception:
+        pass
+    return out
+
+
+def fetch_sector_index_quotes(codes: List[str], timeout: int = TIMEOUT) -> Dict[str, Quote]:
+    """板块指数批量行情：东财 bk.XXXX + 腾讯 pt.XXXX。"""
+    wanted_bk = [c for c in codes if c.startswith("bk.")]
+    wanted_pt = [c for c in codes if c.startswith("pt.")]
+    out: Dict[str, Quote] = {}
+    if wanted_pt:
+        out.update(_fetch_tx_sector_quotes(wanted_pt, timeout))
+        for code in wanted_pt:
+            if code not in out:
+                out[code] = Quote(code=code, name=global_name(code), status="error",
+                                  message="板块行情暂不可用")
+    wanted = wanted_bk
+    if not wanted:
+        return out
     try:
         from app.data.eastmoney import EastmoneyProvider
         em = EastmoneyProvider(timeout=timeout)

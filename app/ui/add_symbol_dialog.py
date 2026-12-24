@@ -160,7 +160,7 @@ class AddSymbolDialog(Modal):
         else:
             code = normalize_code(kw)
             if code:
-                typ = "指数" if code.startswith(("bk.", "zs.", "sh.", "sz.", "int_", "gb_$")) else "股票"
+                typ = "指数" if code.startswith(("bk.", "pt.", "zs.", "sh.", "sz.", "int_", "gb_$")) else "股票"
                 name = global_name(code) or index_name(code) or code
                 return SearchResult(code, name, typ)
         return None

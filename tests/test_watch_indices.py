@@ -1,4 +1,5 @@
 """自选支持板块指数 / 大盘指数 / 环球各国指数回归。"""
+import json
 import os
 import tempfile
 import unittest
@@ -19,6 +20,9 @@ class WatchIndicesTest(unittest.TestCase):
             "600519": "600519.SH",
             "BK1036": "bk.1036",
             "bk.0447": "bk.0447",
+            "pt01801080": "pt.01801080",
+            "pt.01801780": "pt.01801780",
+            "电子": "pt.01801080",
             "zs.H30184": "zs.h30184",
             "sh.000001": "sh.000001",
             "上证指数": "sh.000001",
@@ -37,6 +41,7 @@ class WatchIndicesTest(unittest.TestCase):
         index_cases = {
             "sh.000001": "sh.000001", "上证指数": "sh.000001",
             "沪深300": "sh.000300", "bk.1036": "bk.1036",
+            "电子": "pt.01801080",
             "BK1036": "bk.1036", "int_fchi": "int_fchi",
             "法国CAC40": "int_fchi", "恒生指数": "int_hangseng",
         }
@@ -79,6 +84,7 @@ class WatchIndicesTest(unittest.TestCase):
     def test_sector_thumbnail(self):
         self.assertEqual(sector_of("bk.1036"), ("板块", "板块指数"))
         self.assertEqual(sector_of("zs.H30184"), ("板块", "板块指数"))
+        self.assertEqual(sector_of("pt.01801080"), ("板块", "板块指数"))
         self.assertEqual(sector_of("sh.000001"), ("大盘", "大盘指数"))
         self.assertEqual(sector_of("int_fchi"), ("指数", "全球市场·指数"))
 
@@ -116,6 +122,42 @@ class WatchIndicesTest(unittest.TestCase):
             self.assertEqual(out["bk.0447"].status, "error")
         finally:
             em._http_get = orig
+
+    def test_tx_sector_quote(self):
+        """腾讯板块指数 pt.XXXX 行情解析（离线 mock）。"""
+        import urllib.request
+        orig = urllib.request.urlopen
+
+        class _Resp:
+            def __init__(self, payload):
+                self._b = json.dumps(payload).encode("utf-8")
+
+            def read(self):
+                return self._b
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+        def fake_open(req, timeout=None):
+            if "getRank" in req.full_url:
+                return _Resp({"data": {"rank_list": [
+                    {"code": "pt01801080", "name": "电子", "zxj": "6007.20",
+                     "zd": "26.84", "zdf": "0.45"},
+                ]}})
+            return orig(req, timeout=timeout)
+
+        urllib.request.urlopen = fake_open
+        try:
+            out = fetch_sector_index_quotes(["pt.01801080"])
+            self.assertEqual(out["pt.01801080"].status, "ok")
+            self.assertEqual(out["pt.01801080"].name, "电子")
+            self.assertAlmostEqual(out["pt.01801080"].price, 6007.20)
+            self.assertAlmostEqual(out["pt.01801080"].change_pct, 0.45)
+        finally:
+            urllib.request.urlopen = orig
 
 
 if __name__ == "__main__":

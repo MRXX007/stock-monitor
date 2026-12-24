@@ -223,7 +223,7 @@ class FailoverProvider(DataProvider):
         if not codes:
             return {}
         glob, local = self._split_global(codes)
-        bk_codes = [c for c in local if c.startswith("bk.")]
+        bk_codes = [c for c in local if c.startswith(("bk.", "pt."))]
         rest = [c for c in local if not c.startswith("bk.")]
         idx = [c for c in rest if is_index_like_code(c)]
         stk = [c for c in rest if not is_index_like_code(c)]
@@ -250,7 +250,7 @@ class FailoverProvider(DataProvider):
         if not codes:
             return {}
         glob, local = self._split_global(codes)
-        bk_codes = [c for c in local if c.startswith("bk.")]
+        bk_codes = [c for c in local if c.startswith(("bk.", "pt."))]
         rest = [c for c in local if not c.startswith("bk.")]
         merged: Dict[str, Quote] = {}
         used: List[str] = []
