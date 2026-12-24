@@ -1112,10 +1112,21 @@ class MainWindow(QMainWindow):
     def eventFilter(self, obj, event):
         """应用级过滤器：标题栏拖动 + 四边/四角拉伸 + hover resize 光标 + 全局 ESC 层级退出。"""
         et = event.type()
-        if et == QEvent.KeyPress and getattr(event, "key", lambda: None)() == Qt.Key_Escape:
-            if self._handle_escape(obj):
+        if et == QEvent.KeyPress:
+            key = getattr(event, "key", lambda: None)()
+            mods = getattr(event, "modifiers", lambda: Qt.NoModifier)()
+            if key == Qt.Key_Escape:
+                if self._handle_escape(obj):
+                    return True
+                return super().eventFilter(obj, event)
+            # Ctrl+F：进入添加股票面板（输入框内不拦截，避免影响文本查找）
+            if key == Qt.Key_F and (mods & Qt.ControlModifier) and not isinstance(obj, QLineEdit):
+                from app.ui.add_symbol_dialog import AddSymbolDialog
+                if any(isinstance(w, AddSymbolDialog) and w.isVisible()
+                       for w in QApplication.topLevelWidgets()):
+                    return True
+                self.open_add_stock()
                 return True
-            return super().eventFilter(obj, event)
         try:
             if isinstance(obj, QWidget) and obj.window() is not self:
                 return super().eventFilter(obj, event)
@@ -2622,6 +2633,20 @@ class MainWindow(QMainWindow):
             self.open_chart(code)
         else:
             self._set_chart_open(True)
+
+    def open_add_stock(self) -> None:
+        """Ctrl+F：打开添加股票面板（沿用当前自选分组逻辑）。"""
+        from app.ui.add_symbol_dialog import AddSymbolDialog
+        gid = self.quote_list._active_group or self.config.GROUP_ALL
+        dlg = AddSymbolDialog("stock", self.config,
+                              parent=self if self.isVisible() else None,
+                              group_gid=gid)
+        if dlg.exec() and dlg.added_code:
+            code = dlg.added_code
+            if gid != self.config.GROUP_ALL and code not in self.config.group_codes(gid):
+                self.config.toggle_group_stock(gid, code)
+            bus().config_changed.emit()
+            QTimer.singleShot(0, lambda: self.quote_list.select_code(code))
 
     def open_chart(self, code: str) -> None:
         # 用户主动点击股票：短时间内屏蔽自动收拢，确保分时图一定展开

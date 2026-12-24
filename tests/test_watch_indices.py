@@ -18,6 +18,9 @@ class WatchIndicesTest(unittest.TestCase):
     def test_normalize_code_and_index(self):
         cases = {
             "600519": "600519.SH",
+            "600519.SH": "600519.SH",
+            "301005.SZ": "301005.SZ",
+            "000858.SZ": "000858.SZ",
             "BK1036": "bk.1036",
             "bk.0447": "bk.0447",
             "pt01801080": "pt.01801080",

@@ -672,11 +672,13 @@ def normalize_code(raw: str) -> str:
     if is_global_code(s) or is_sector_code(s):
         return normalize_global_code(s)
     if "." in s:
-        m, c = s.split(".", 1)
-        if m in ("sh", "sz") and c.isdigit():
-            return m + "." + c
-        if c.isdigit() and m in ("sh", "sz"):
-            return c + "." + m.upper()
+        left, right = s.split(".", 1)
+        # 指数格式：sh.000001 / sz.399006（市场在前）
+        if left in ("sh", "sz") and right.isdigit():
+            return left + "." + right
+        # 个股格式：600519.SH / 301005.SZ（市场在后）
+        if left.isdigit() and right in ("sh", "sz"):
+            return left + "." + right.upper()
     if s.startswith("sh") and "." not in s and s[2:].isdigit():
         return s[2:] + ".SH"
     if s.startswith("sz") and "." not in s and s[2:].isdigit():
