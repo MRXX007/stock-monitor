@@ -158,7 +158,36 @@ class MinuteChart(QWidget):
         except (TypeError, ValueError):
             pass
 
+    def has_plot_data(self) -> bool:
+        """是否已有可展示走势数据（用于后台刷新时避免闪出加载遮罩）。"""
+        return self._has_plot_data()
+
+    def start_loading(self, text: str = "正在获取走势数据…") -> None:
+        """切换股票/模式时清空数据标识并显示加载遮罩。"""
+        self._data_code = ""
+        self._last_sig = None
+        self.set_loading(True, text)
+
+    @staticmethod
+    def _data_sig(data: ChartData, signals: List[TradeSignal], title: str) -> tuple:
+        if data is None:
+            return ("none",)
+        if getattr(data, "klines", None):
+            ks = data.klines
+            return ("k", len(ks), ks[-1].date, ks[-1].close, title)
+        pts = list(getattr(data, "points", None) or [])
+        last = pts[-1] if pts else None
+        return ("minute", len(pts),
+                (last.time, last.price, last.avg, last.volume, last.amount) if last else (),
+                float(getattr(data, "prev_close", 0.0) or 0.0),
+                len(signals or []), title)
+
     def set_data(self, data: ChartData, signals: List[TradeSignal], title: str = "") -> None:
+        sig = self._data_sig(data, signals, title)
+        if (sig == getattr(self, "_last_sig", None) and not self._loading
+                and not self._error and self._has_plot_data()):
+            return   # 数据未变：不整图重绘，避免定时刷新闪烁
+        self._last_sig = sig
         code = str(getattr(data, "code", "") or "")
         if code != self._data_code:
             self._k_count = 0
@@ -231,8 +260,12 @@ class MinuteChart(QWidget):
         self.update()
 
     def set_loading(self, on: bool = True, text: str = "正在获取走势数据…") -> None:
-        self._loading = bool(on)
-        self._loading_text = str(text or "正在获取走势数据…")
+        on = bool(on)
+        text = str(text or "正在获取走势数据…")
+        if on == self._loading and (not on or self._loading_text == text):
+            return
+        self._loading = on
+        self._loading_text = text
         self._error = ""
         self._sync_empty()
         self.update()

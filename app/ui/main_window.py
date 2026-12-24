@@ -2703,7 +2703,10 @@ class MainWindow(QMainWindow):
         else:
             label = "分时"
             limit = 0
-        self.chart.set_loading(True, f"正在获取{label}数据…")
+        # 后台定时刷新保留当前走势，仅在首次/切换股票或模式时显示加载遮罩，
+        # 避免每 5 秒"加载中…"覆盖图表造成闪烁。
+        if not self.chart.has_plot_data() or getattr(self.chart, "_data_code", "") != code:
+            self.chart.start_loading(f"正在获取{label}数据…")
         q = self._quotes_cache.get(code)
         if q is not None and mode not in K_MODES:
             self.chart.set_prev_close(code, getattr(q, "prev_close", 0.0))
@@ -2720,7 +2723,11 @@ class MainWindow(QMainWindow):
             return
         if not res.get("ok"):
             self._chart_fail_until = time.monotonic() + 30.0
-            self.chart.set_error(res.get("err") or "数据源暂时不可达，请稍后重试或切换其他股票")
+            if self.chart.has_plot_data():
+                # 已有走势时保留旧图，不切成错误遮罩
+                self._on_status("warn", "分时数据源暂时不可达，已保留上次走势")
+            else:
+                self.chart.set_error(res.get("err") or "数据源暂时不可达，请稍后重试或切换其他股票")
             self._update_detail_header(code)
             return
         self._chart_fail_until = 0.0
@@ -2738,5 +2745,8 @@ class MainWindow(QMainWindow):
                     self.chart.set_prev_close(code, getattr(q, "prev_close", 0.0))
                 self.chart.set_data(data, res.get("sigs") or [], "分时 · 均价线 / 买卖点")
         except Exception:
-            self.chart.set_error("数据源暂时不可达，请稍后重试或切换其他股票")
+            if self.chart.has_plot_data():
+                self._on_status("warn", "分时数据源暂时不可达，已保留上次走势")
+            else:
+                self.chart.set_error("数据源暂时不可达，请稍后重试或切换其他股票")
         self._update_detail_header(code)
