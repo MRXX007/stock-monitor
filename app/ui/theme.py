@@ -158,6 +158,13 @@ def build_qss(t: dict) -> str:
     QPushButton#iconBtn:checked {{ color: {t['primary']}; background: {t['accent_soft']}; }}
     QPushButton#iconBtn[danger="true"]:hover {{ color: {t['up']}; background: {t['danger_hover']}; }}
     QPushButton#iconBtn[danger="true"]:checked {{ color: {t['up']}; }}
+    QPushButton#modalClose {{
+        background: transparent; color: {t['muted_foreground']};
+        border: 1px solid transparent; border-radius: 15px;
+        padding: 0; font-size: 20px; min-height: 0;
+    }}
+    QPushButton#modalClose:hover {{ color: {t['foreground']}; background: {t['surface_3']}; }}
+    QPushButton#modalClose:pressed {{ background: {t['surface_2']}; }}
     QPushButton#ghostBtn {{
         background: transparent; color: {t['muted_foreground']};
         border: 1px solid transparent; border-radius: {r_md}px;

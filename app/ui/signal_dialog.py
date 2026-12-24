@@ -62,12 +62,22 @@ class SignalStatsDialog(Modal):
         head_box = QVBoxLayout()
         head_box.setContentsMargins(0, 0, 0, 0)
         head_box.setSpacing(2)
-        title = QLabel("算法买卖点提醒")
+        title = QLabel("算法提醒 · 效果统计")
         title.setObjectName("dlgTitle")
-        sub = QLabel("成功率统计 · 决策记录 · 自动优化（结果为历史技术评估，不构成投资建议）")
+        sub = QLabel("以下是对历史提醒的事后复盘：每条提醒发出后按预设的观察时长与目标幅度判定成功/失败。")
         sub.setObjectName("dlgSub")
+        sub.setWordWrap(True)
         head_box.addWidget(title)
         head_box.addWidget(sub)
+        guide = QLabel(
+            "怎么读：　【成功率】在已到期的提醒中达到目标幅度的比例，样本少时波动很大；　"
+            "【待跟踪】刚发出、还没到判定时机的提醒，不计入成功率；　"
+            "【重复抑制】同一信号短时间内被合并的次数，用于避免刷屏；　"
+            "下方各折叠区可查看研究指标、策略参数与因子权重。仅为技术评估，不构成投资建议。"
+        )
+        guide.setObjectName("subInfo")
+        guide.setWordWrap(True)
+        head_box.addWidget(guide)
         outer.addLayout(head_box)
 
         # ---- 可滚动内容 ----
@@ -180,6 +190,8 @@ class SignalStatsDialog(Modal):
         self.lbl_rec_title.setObjectName("secTitle")
         lay.addWidget(self.lbl_rec_title)
         self.tbl_rec = self._make_table(self.REC_HEADERS, self.REC_WIDTHS, row_h=36)
+        # 长文本列（触发依据/决策/原因分析）自动换行并按内容撑高，避免默认显示不全
+        self.tbl_rec.setWordWrap(True)
         self.tbl_rec.set_empty_text("暂无提醒记录 · 算法识别到买卖点后会在此记录并跟踪结果")
         self.tbl_rec.setMinimumHeight(252)
         lay.addWidget(self.tbl_rec)
@@ -208,7 +220,6 @@ class SignalStatsDialog(Modal):
         btn_close.setFixedWidth(88)
         btn_close.clicked.connect(self.accept)
         btns.addWidget(self.lbl_tip, 1)
-        btns.addWidget(btn_close)
         outer.addLayout(btns)
 
         # 可拉伸弹窗：给出合理初始高度与下限，内容超出时内部滚动
@@ -390,6 +401,13 @@ class SignalStatsDialog(Modal):
                         item.setForeground(_color(t["down_light"]))
                 tbl.setItem(row, col, item)
             tbl.setRowHeight(row, 36)
+        # 按内容撑高（长文本换行后才显示全），但限制上限避免占满屏幕
+        try:
+            tbl.resizeRowsToContents()
+            for row in range(tbl.rowCount()):
+                tbl.setRowHeight(row, min(120, max(36, tbl.rowHeight(row))))
+        except Exception:
+            pass
         tbl.refresh_empty()
 
     def _fill_optimizations(self) -> None:

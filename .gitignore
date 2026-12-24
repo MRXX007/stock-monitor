@@ -17,6 +17,11 @@ config.json
 feedback.json
 *.log
 *.tmp
+# v5 在线学习与策略版本产物（本机运行积累，含个人数据）
+samples.db
+samples.db-*
+learner_*.json
+strategy_profile.json
 
 # 临时验证脚本与截图
 _probe_*.py
